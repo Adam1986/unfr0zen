@@ -94,14 +94,59 @@ DECLARE_LAYOUT(MENU_SCREENS_REGISTER);
 #define MENU_SCREENS_REGISTER LAYOUT(MENU_SCREENS_REGISTER)
 DECLARE_LAYOUT(MENU_NEXT_REGISTER);
 #define MENU_NEXT_REGISTER LAYOUT(MENU_NEXT_REGISTER)
+DECLARE_LAYOUT(MENU_GROW_APPENDS);
+#define MENU_GROW_APPENDS LAYOUT(MENU_GROW_APPENDS)
 /* Room for the copied vtables; the build refuses larger discovered ones. */
-#define VTABLE_MAX         0x400
+#define VTABLE_MAX        0x400
 
 /* --- Fixed layouts ----------------------------------------------------------
- * The same in every audited build. */
+ * Each compiled variant uses its audited native ABI. */
 #define WORD(p, offset)  (*(u32 *)((u8 *)(p) + (offset)))
 #define PTR(p, offset)   (*(void **)((u8 *)(p) + (offset)))
 #define FLOAT(p, offset) (*(float *)((u8 *)(p) + (offset)))
+
+/* The 5.6-7 Legal Info ABI has a smaller method surface and 32-byte strings. */
+#ifdef CUSTOM_LEGACY_ABI
+#define COMMON_WIDTH           0x58
+#define COMMON_HEIGHT          0x5c
+#define COMMON_SELECTION_SHOWN 0x6c
+#define COMMON_SELECTION       0x70
+#define COMMON_GLOBALS         0x7c
+#define COMMON_CHOICE_IDS      0x80
+#define COMMON_CHOICE_FIRST    0x84
+#define COMMON_CHOICE_LAST     0x88
+#define COMMON_SET_STYLE_SLOT  0x3c
+#define LAYER_EVENT_SLOT       0x0c
+#define LAYER_DRAW_SLOT        0x18
+#define LAYER_ENTER_SLOT       0x1c
+#define LAYER_RELOAD_SLOT      0x20
+#define SCREEN_SIZE            0xe8
+#define SCREEN_SUBTITLE        0x74
+#define SCREEN_LAYER           0xe4
+#define CONTEXT_VTABLE_SIZE    0xb4
+#define MENU_NAMES_OFFSET      0x68
+#define MENU_SCREENS_OFFSET    0xd4
+#else
+#define COMMON_WIDTH           0x64
+#define COMMON_HEIGHT          0x68
+#define COMMON_SELECTION_SHOWN 0x74
+#define COMMON_SELECTION       0x7c
+#define COMMON_GLOBALS         0x8c
+#define COMMON_CHOICE_IDS      0x90
+#define COMMON_CHOICE_FIRST    0x94
+#define COMMON_CHOICE_LAST     0x98
+#define COMMON_SET_STYLE_SLOT  0x5c
+#define LAYER_EVENT_SLOT       0x14
+#define LAYER_DRAW_SLOT        0x28
+#define LAYER_ENTER_SLOT       0x2c
+#define LAYER_RELOAD_SLOT      0x30
+#define SCREEN_SIZE            0xf0
+#define SCREEN_SUBTITLE        0x70
+#define SCREEN_LAYER           0xec
+#define CONTEXT_VTABLE_SIZE    0xc4
+#define MENU_NAMES_OFFSET      0x70
+#define MENU_SCREENS_OFFSET    0xf0
+#endif
 
 /* The layer (`raw`, the derived object), from its start. */
 #define LAYER_SCROLL_Y       0x08 /* float: the viewport's offset */
@@ -109,44 +154,33 @@ DECLARE_LAYOUT(MENU_NEXT_REGISTER);
 /* floats: the furthest the scroller goes is their difference */
 #define LAYER_CONTENT_HEIGHT 0x18
 #define LAYER_VIEW_HEIGHT    0x30
-#define LAYER_SCROLL_FACTOR  0x84 /* float */
-#define LAYER_IMAGE          0xa0 /* the page's image, or 0 */
+#ifdef CUSTOM_LEGACY_ABI
+#define LAYER_SCROLL_FACTOR 0x80 /* float */
+#else
+#define LAYER_SCROLL_FACTOR 0x84 /* float */
+#endif
+#define LAYER_IMAGE       0xa0 /* the page's image, or 0 */
 /* Its vtable's slots. */
-#define LAYER_EVENT_SLOT     0x14
-#define LAYER_WHEEL_SLOT     0x18
-#define LAYER_CLICK_SLOT     0x1c
-#define LAYER_DRAW_SLOT      0x28
-#define LAYER_ENTER_SLOT     0x2c
-#define LAYER_RELOAD_SLOT    0x30
+#define LAYER_WHEEL_SLOT  0x18
+#define LAYER_CLICK_SLOT  0x1c
 /* Bytes before the vptr in its vtable: offset-to-top, RTTI and the
  * adjustment metadata, all copied. */
-#define LAYER_VTABLE_HEAD    12
+#define LAYER_VTABLE_HEAD 12
 
 /* The layer's nlLayer part (`base`, at COMMON_OFFSET), and any stock
  * nlLayer's (the template). */
-#define COMMON_TEXT_BOX        0x0c /* passed to the text layout as stock does */
-#define COMMON_EVENT_TARGET    0x14
-#define COMMON_WIDTH           0x64
-#define COMMON_HEIGHT          0x68
-#define COMMON_SELECTION_SHOWN 0x74
-#define COMMON_SELECTION       0x7c
-#define COMMON_GLOBALS         0x8c
-#define COMMON_CHOICE_IDS      0x90 /* null-terminated */
-#define COMMON_CHOICE_FIRST    0x94
-#define COMMON_CHOICE_LAST     0x98
+#define COMMON_TEXT_BOX     0x0c /* passed to the text layout as stock does */
+#define COMMON_EVENT_TARGET 0x14
+/* COMMON_CHOICE_IDS points to a null-terminated array. */
 /* Its vtable's slots. */
-#define COMMON_EVENT_SLOT      0x00
-#define COMMON_ENTER_SLOT      0x0c
-#define COMMON_DRAW_SLOT       0x10
-#define COMMON_SET_STYLE_SLOT  0x5c
+#define COMMON_EVENT_SLOT   0x00
+#define COMMON_ENTER_SLOT   0x0c
+#define COMMON_DRAW_SLOT    0x10
 
 /* The Settings screen object. */
-#define SCREEN_SIZE             0xf0
 #define SCREEN_ACTIVE_LAYER     0x20
 #define SCREEN_GLOBALS          0x3c
 #define SCREEN_TITLE            0x54 /* nl_string */
-#define SCREEN_SUBTITLE         0x70 /* nl_string */
-#define SCREEN_LAYER            0xec /* our layer (raw) */
 /* Its vtable's slots, and the third part's title slot (its this is 8
  * bytes into the screen). */
 #define SCREEN_EVENT_SLOT       0x00
@@ -159,14 +193,17 @@ DECLARE_LAYOUT(MENU_NEXT_REGISTER);
 #define SCREEN_VTABLE_HEAD      8
 
 /* The drawing context's vtable: its size and slots. */
-#define CONTEXT_VTABLE_SIZE      0xc4
 #define CONTEXT_DRAW_TEXT_SLOT   0x30
 #define CONTEXT_DRAW_IMAGE_SLOT  0x50
 #define CONTEXT_DRAW_SCALED_SLOT 0x60
 /* An image's vtable slot that destroys it. */
 #define IMAGE_DESTROY_SLOT       4
 /* The client's globals, which tells the stock client from another queue. */
-#define CLIENT_GLOBALS           0x70
+#ifdef CUSTOM_LEGACY_ABI
+#define CLIENT_GLOBALS 0x68
+#else
+#define CLIENT_GLOBALS 0x70
+#endif
 
 /* nlclient's events and their size. */
 #define EVENT_SIZE           0x10
@@ -186,26 +223,35 @@ DECLARE_LAYOUT(MENU_NEXT_REGISTER);
 #define OPAQUE    255
 
 /* --- Files --------------------------------------------------------------- */
-#define IMAGES           "/nestlabs/share/images/"
-#define CUSTOM_IMAGE     IMAGES "G_unfr0zen_192px.png"
+#define IMAGES               "/nestlabs/share/images/"
+#define CUSTOM_IMAGE         IMAGES "G_unfr0zen_192px.png"
 /* The menu glyphs: each entry's, 80 px. */
-#define MENU_GLYPH       IMAGES "G_unfr0zen_glyph_80px.png"
-#define ZIGBEE_GLYPH     IMAGES "G_unfr0zen_zigbee_80px.png"
-#define MATTER_GLYPH     IMAGES "G_unfr0zen_matter_80px.png"
-#define THEMES_GLYPH     IMAGES "G_unfr0zen_themes_80px.png"
-#define DOOM_GLYPH       IMAGES "G_unfr0zen_doom_80px.png"
+#define MENU_GLYPH           IMAGES "G_unfr0zen_glyph_80px.png"
+#define SCHEDULE_GLYPH       IMAGES "G_unfr0zen_schedule_80px.png"
+#define ZIGBEE_GLYPH         IMAGES "G_unfr0zen_zigbee_80px.png"
+#define MATTER_GLYPH         IMAGES "G_unfr0zen_matter_80px.png"
+#define THEMES_GLYPH         IMAGES "G_unfr0zen_themes_80px.png"
+#define DOOM_GLYPH           IMAGES "G_unfr0zen_doom_80px.png"
+/* The gen E's: opaque white, 52 px, as its own menu draws them. */
+#define GEN_E_MENU_GLYPH     IMAGES "G_unfr0zen_glyph_52px.png"
+#define GEN_E_SCHEDULE_GLYPH IMAGES "G_unfr0zen_schedule_52px.png"
+#define GEN_E_ZIGBEE_GLYPH   IMAGES "G_unfr0zen_zigbee_52px.png"
+#define GEN_E_MATTER_GLYPH   IMAGES "G_unfr0zen_matter_52px.png"
+#define GEN_E_THEMES_GLYPH   IMAGES "G_unfr0zen_themes_52px.png"
+#define GEN_E_DOOM_GLYPH     IMAGES "G_unfr0zen_doom_52px.png"
 /* Doom's title, made from the WAD when the app installs Doom (246x120). */
-#define DOOM_IMAGE       IMAGES "G_unfr0zen_doom.png"
+#define DOOM_IMAGE           IMAGES "G_unfr0zen_doom.png"
 /* nestlocal's files. */
-#define RUN              "/var/run/unfr0zen/"
-#define MATTER_STATUS    RUN "matter.status"
-#define ZIGBEE_STATUS    RUN "zigbee.status"
-#define MATTER_CODE      RUN "matter.code"
-#define MATTER_REQUEST   RUN "matter-reset.request"
-#define THEME_REQUEST    RUN "theme.request"
-#define SCHEDULE_STATUS  RUN "schedule.status"
-#define SCHEDULE_REQUEST RUN "schedule.request"
-#define NOT_ENABLED      "Not enabled or service unavailable"
+#define RUN                  "/var/run/unfr0zen/"
+#define MATTER_STATUS        RUN "matter.status"
+#define ZIGBEE_STATUS        RUN "zigbee.status"
+#define MATTER_CODE          RUN "matter.code"
+#define MATTER_REQUEST       RUN "matter-reset.request"
+#define THEME_REQUEST        RUN "theme.request"
+#define SCHEDULE_STATUS      RUN "schedule.status"
+#define THEME_STATUS         RUN "theme.status"
+#define SCHEDULE_REQUEST     RUN "schedule.request"
+#define NOT_ENABLED          "Not enabled or service unavailable"
 
 /* The largest images shown: Doom's title is wider than the others. */
 #define IMAGE_MAX            192
@@ -227,8 +273,17 @@ DECLARE_LAYOUT(MENU_NEXT_REGISTER);
 
 /* --- Native types and calls ------------------------------------------------ */
 typedef struct {
+#ifdef CUSTOM_LEGACY_ABI
+    u32 words[8];
+#else
     u32 words[7];
+#endif
 } nl_string;
+/* A choice row's flags, as stock lists set them: a row that takes a check
+ * mark, and the one checked, which the stock layout draws with the mark. The
+ * layout leaves a gap between the checkable rows and those after them. */
+#define CHOICE_CHECKABLE 0x20000000u
+#define CHOICE_CHECKED   0x8u
 /* The stock text layout's configuration: text rows then choice rows. */
 typedef struct {
     int text_count;
@@ -248,7 +303,10 @@ extern int native_layer_init(void *, void *, void *, const char *, int, int);
 extern int native_screen_init(void *, void *, void *, const char *, void *);
 extern void *native_layer_lookup(void *, const char *);
 extern void *native_menu_lookup(void *, const char *);
+/* The vector's growth: inserting at a position, or (MENU_GROW_APPENDS, an
+ * older libstdc++'s) appending, the one native bound to both. */
 extern void native_menu_grow(void *, void *, void *);
+extern void native_menu_append(void *, void *);
 extern int native_attach(void *, void *);
 extern void native_string_ctor(nl_string *);
 extern void native_string_copy(nl_string *, const char *);
@@ -270,6 +328,13 @@ extern int native_image_width(void *);
 extern int native_image_height(void *);
 extern void native_rebuild_title(void *);
 extern unsigned int native_event_type(void *);
+#ifdef CUSTOM_LEGACY_ABI
+extern int native_event_value(void *);
+extern void native_timeout_ctor(void *);
+extern int native_timeout_init(void *, int, unsigned int, void *, void *);
+extern void native_add_ref(void *);
+extern unsigned int native_milliseconds_to_interval(unsigned int);
+#endif
 extern int native_screen_event(void *, void *, void *);
 extern void native_screen_enter(void *);
 extern int native_screen_draw(void *, void *);
@@ -322,6 +387,8 @@ struct custom_state {
     char status[96];
     char code[32];
     char detail[192];
+    /* The saved schedule's state: 1 on, 0 off, -1 none or unknown. */
+    int schedule_on;
     enum custom_page image_page;
     void *activity_images[ACTIVITY_FRAMES];
     unsigned int activity_ticks;
@@ -332,14 +399,22 @@ struct custom_state {
     void *screen;
     /* The display's width, which the gen 3's layouts below scale to. */
     int display;
+    /* A gen E (Nest Thermostat E): a 320-pixel display with its own menu glyphs. */
+    int gen_e;
     int drawn;
     void *menu_glyph;
+    int menu_shown;
+#ifdef CUSTOM_LEGACY_ABI
+    /* Stock Legal Info owns an integer and a string where newer layers keep an image. */
+    void *image;
+#endif
     text_config config;
     nl_string text[3];
     nl_string *choices;
     int choice_capacity;
     struct theme_catalog themes;
     u32 flags[3];
+    u32 *choice_flags;
     const char **choice_ids;
     u8 layer_vtables[VTABLE_MAX];
     u8 screen_vtables[VTABLE_MAX];
@@ -358,6 +433,11 @@ static void bytes_zero(void *to, unsigned int count) {
         *dest++ = 0;
 }
 static struct custom_state *state(void *raw) { return (struct custom_state *)((u8 *)raw + PRIMARY_SIZE); }
+#ifdef CUSTOM_LEGACY_ABI
+#define PAGE_IMAGE(raw) (state(raw)->image)
+#else
+#define PAGE_IMAGE(raw) PTR(raw, LAYER_IMAGE)
+#endif
 static void *raw_layer(void *screen) { return PTR(screen, SCREEN_LAYER); }
 static void *common(void *raw) { return (u8 *)raw + COMMON_OFFSET; }
 
@@ -376,6 +456,9 @@ static void notify_activity(void *globals) {
     void *queue = PTR(client, ACTIVITY_QUEUE_OFFSET);
     if (!queue)
         return;
+#ifdef CUSTOM_LEGACY_ABI
+    queue = (u8 *)queue + 4;
+#endif
     void *event = native_new(EVENT_SIZE);
     if (!event)
         return;
@@ -459,6 +542,16 @@ static int display_width(void) {
     read_text("/sys/class/graphics/fb0/virtual_size", size, sizeof(size), "480");
     int width = (int)parse_number(size, &at, sizeof(size));
     return width ? width : GEN3_WIDTH;
+}
+/* Whether the device tree names a gen E (its board is Onyx). */
+static int gen_e_board(void) {
+    char model[64];
+    read_text("/proc/device-tree/model", model, sizeof(model), "");
+    for (const char *at = model; *at; at++) {
+        if (at[0] == 'O' && at[1] == 'n' && at[2] == 'y' && at[3] == 'x')
+            return 1;
+    }
+    return 0;
 }
 /* A length of the gen 3's 480-pixel layout, on this display. */
 #define SCALED(s, n) ((n) * (s)->display / GEN3_WIDTH)
@@ -558,7 +651,11 @@ static int queue_handler(void *globals, int (*handle)(struct wake_handler *, voi
      * does not encode its return type, and no verified success convention is
      * available here. A correlated callback-entry record proves entry;
      * only a matching native ACK can confirm the setter/readback. */
+#ifdef CUSTOM_LEGACY_ABI
+    (void)native_enqueue((u8 *)client + 4, event, handler);
+#else
     (void)native_enqueue(client, event, handler);
+#endif
     return QUEUE_ATTEMPTED;
 }
 static void wake_display(void *globals) { (void)queue_handler(globals, light_display, 0); }
@@ -1091,12 +1188,21 @@ static void choices_capacity(struct custom_state *s, int count) {
         native_delete(s->choices);
     if (s->choice_ids)
         native_delete(s->choice_ids);
+    if (s->choice_flags)
+        native_delete(s->choice_flags);
     s->choices = native_new(count * sizeof(nl_string));
+    s->choice_flags = native_new(count * sizeof(u32));
     s->choice_ids = native_new((count + 1) * sizeof(char *));
     for (int i = 0; i < count; i++)
         native_string_ctor(&s->choices[i]);
     s->choice_capacity = count;
     s->config.choices = s->choices;
+    s->config.choice_flags = s->choice_flags;
+}
+/* Marks rows 0 to `count` as checkable and `current` among them checked. */
+static void check_choices(struct custom_state *s, int count, int current) {
+    for (int i = 0; i < count; i++)
+        s->choice_flags[i] = CHOICE_CHECKABLE | (i == current ? CHOICE_CHECKED : 0);
 }
 /* Writes `length` bytes of `data` to `tmp`, then renames it to `path`,
  * so nestlocal never reads a partial request: 0 once written. */
@@ -1204,8 +1310,8 @@ static void release_image(void *image) {
  * code once pairing has opened. */
 static void load_image(void *raw) {
     /* Reload on entry so a deployed PNG needs no executable rebuild. */
-    release_image(PTR(raw, LAYER_IMAGE));
-    PTR(raw, LAYER_IMAGE) = 0;
+    release_image(PAGE_IMAGE(raw));
+    PAGE_IMAGE(raw) = 0;
     int error = 0;
     void *image = 0;
     enum custom_page page = state(raw)->flow.page;
@@ -1225,7 +1331,7 @@ static void load_image(void *raw) {
         image = 0;
     }
     state(raw)->image_page = page;
-    PTR(raw, LAYER_IMAGE) = image; /* Missing images leave a usable text-only screen. */
+    PAGE_IMAGE(raw) = image; /* Missing images leave a usable text-only screen. */
 #ifdef CUSTOM_TRACE
     state(raw)->image_traced = 0;
     trace(raw, 0x494d4701, (u32)image);
@@ -1266,13 +1372,15 @@ static void schedule_detail(struct custom_state *s) {
     read_text(SCHEDULE_STATUS, s->status, sizeof(s->status), "");
     const char *label = "Schedule unavailable";
     unsigned int remaining = 0;
+    s->schedule_on = -1;
     if (custom_schedule_status(s->status, fields, &error)) {
+        if (fields[0] && !*error)
+            s->schedule_on = fields[1] != 0;
         if (s->flow.page != CUSTOM_HOLD_DURATION)
             s->flow.hold_minutes = fields[3];
-        label = !fields[0]  ? "No saved schedule"
-                : fields[2] ? "Schedule held"
-                : fields[1] ? "Schedule on"
-                            : "Schedule off (indefinite)";
+        /* The menu tile shows ON, OFF or ON HOLD (schedule_subtitle); the
+         * page only what the tile cannot. */
+        label = fields[0] ? "" : "No saved schedule";
         if (*error)
             label = error;
         else if (fields[2]) {
@@ -1286,13 +1394,24 @@ static void schedule_detail(struct custom_state *s) {
     while (*label && n < sizeof(s->detail) - 32)
         s->detail[n++] = *label++;
     if (remaining && !s->flow.action_failed) {
-        s->detail[n++] = '\n';
+        if (n)
+            s->detail[n++] = '\n';
         n += put_number(s->detail + n, remaining);
         const char *suffix = " min remaining";
         while (*suffix)
             s->detail[n++] = *suffix++;
     }
+    /* A blank line parts the status from the hint below it. */
+    if (n)
+        s->detail[n++] = '\n';
     s->detail[n] = 0;
+}
+/* A schedule page's texts: its detail over `hint`, or the hint alone as
+ * the first row, since an empty row still takes a line. */
+static void schedule_texts(struct custom_state *s, const char *hint) {
+    native_string_copy(&s->text[0], *s->detail ? s->detail : hint);
+    native_string_copy(&s->text[1], *s->detail ? hint : "");
+    s->config.text_count = *s->detail ? 2 : 1;
 }
 /* Lays out the current page: its texts, choices, selection and scroll.
  * `opening` is entering the page; otherwise its status refreshed and the
@@ -1326,38 +1445,41 @@ static void show(void *raw, int opening) {
                        : activity                                                            ? 1
                                                                                              : 2;
     s->flags[0] = s->flags[1] = s->flags[2] = 0;
+    bytes_zero(s->choice_flags, s->choice_capacity * sizeof(u32));
     s->config.text_count = activity ? 3 : 2;
     /* Text row 0 reserves the image's room in blank lines, so images
      * scroll with the text: their positions come from the native text-row
-     * anchors. Matter labels its open window above the code. */
+     * anchors. Matter labels its open window above the code, which
+     * nestlocal draws at the display's size: on the gen E's smaller
+     * display a line less holds it. */
+    const char *heading = s->activity_started ? (s->gen_e ? "Ready to pair\n\n\n\n" : "Ready to pair\n\n\n\n\n")
+                          : s->gen_e          ? "Opening pairing...\n\n\n\n"
+                                              : "Opening pairing...\n\n\n\n\n";
     native_string_copy(&s->text[0], s->flow.page == CUSTOM_HOME ? "\n\n\n\n\n"
                                     : doom                      ? "\n\n\n\n\n"
-                                    : matter_pairing            ? (s->activity_started ? "Ready to pair\n\n\n\n\n"
-                                                                                       : "Opening pairing...\n\n\n\n\n")
+                                    : matter_pairing            ? heading
                                                                 : "");
     native_string_copy(&s->text[2], "");
     if (s->flow.page == CUSTOM_HOME) {
         char name[64];
         read_text("/etc/unfr0zen/version", name, sizeof(name), "unfr0zen");
         native_string_copy(&s->text[1], name);
-        native_string_copy(&s->choices[0], "Done");
+        native_string_copy(&s->choices[0], "DONE");
         clear_choices(s, 1);
     } else if (s->flow.page == CUSTOM_SCHEDULE_HOME) {
-        native_string_copy(&s->text[0], s->detail);
-        native_string_copy(&s->text[1], "Pause the schedule or hold your current temperature.");
-        native_string_copy(&s->choices[0], "Done");
-        native_string_copy(&s->choices[1], "Schedule");
-        native_string_copy(&s->choices[2], "Hold");
-        native_string_copy(&s->choices[3], "Hold duration");
+        schedule_texts(s, "Pause the schedule or hold your current temperature.");
+        native_string_copy(&s->choices[0], "Schedule");
+        native_string_copy(&s->choices[1], "Hold");
+        native_string_copy(&s->choices[2], "Hold duration");
+        native_string_copy(&s->choices[3], "DONE");
         clear_choices(s, 4);
+        /* Checkable, none checked: only for the gap above DONE. */
+        check_choices(s, 3, -1);
     } else if (schedule) {
-        native_string_copy(&s->text[0], s->detail);
-        const char *hint = s->flow.page == CUSTOM_SCHEDULE
-                               ? "On resumes the saved schedule. Off pauses it indefinitely."
-                           : s->flow.page == CUSTOM_HOLD
-                               ? "Hold keeps your temperature until expiry. Cancel resumes the saved schedule."
-                               : "Turn the ring to choose 1-1440 minutes. Click to save; Back cancels.";
-        native_string_copy(&s->text[1], hint);
+        schedule_texts(s, s->flow.page == CUSTOM_SCHEDULE ? "On resumes the saved schedule. Off pauses it indefinitely."
+                          : s->flow.page == CUSTOM_HOLD
+                              ? "Hold keeps your temperature until expiry. Cancel resumes the saved schedule."
+                              : "Turn the ring to choose 1-1440 minutes. Click to save; Back cancels.");
         if (s->flow.page == CUSTOM_HOLD_DURATION) {
             char label[32];
             unsigned int n = 0;
@@ -1378,23 +1500,32 @@ static void show(void *raw, int opening) {
             bytes_copy(label + n, " min", 5);
             native_string_copy(&s->choices[0], s->flow.page == CUSTOM_SCHEDULE ? "On" : label);
             native_string_copy(&s->choices[1], s->flow.page == CUSTOM_SCHEDULE ? "Off" : "Cancel hold");
-            native_string_copy(&s->choices[2], "Back");
+            native_string_copy(&s->choices[2], "BACK");
             clear_choices(s, 3);
+            if (s->flow.page == CUSTOM_SCHEDULE && s->schedule_on >= 0)
+                check_choices(s, 2, s->schedule_on ? 0 : 1);
         }
     } else if (theme) {
         native_string_copy(&s->text[0], s->flow.action_failed ? "nestlocal is unavailable. Try again."
                                                               : "The theme used on the home screen.");
         native_string_copy(&s->text[1], "");
         s->config.text_count = 1;
-        for (int i = 0; i < s->themes.count; i++)
+        char shown[64];
+        read_text(THEME_STATUS, shown, sizeof(shown), "");
+        int current = -1;
+        for (int i = 0; i < s->themes.count; i++) {
             native_string_copy(&s->choices[i], s->themes.labels[i]);
-        native_string_copy(&s->choices[s->themes.count], "Back");
+            if (same_text(shown, s->themes.labels[i]))
+                current = i;
+        }
+        check_choices(s, s->themes.count, current);
+        native_string_copy(&s->choices[s->themes.count], "BACK");
     } else if (doom) {
         native_string_copy(&s->text[1], s->flow.action_failed
                                             ? "Doom is unavailable. Try again."
                                             : "Doom runs full screen until you hold the button for three seconds.");
         native_string_copy(&s->choices[0], "Play");
-        native_string_copy(&s->choices[1], "Back");
+        native_string_copy(&s->choices[1], "BACK");
         clear_choices(s, 2);
     } else {
         /* Matter's and Zigbee's pages: status, confirmation or pairing. */
@@ -1417,13 +1548,13 @@ static void show(void *raw, int opening) {
         if (activity) {
             /* Room for the spinner. */
             native_string_copy(&s->text[2], "\n\n");
-            native_string_copy(&s->choices[0], "Back");
+            native_string_copy(&s->choices[0], "BACK");
             clear_choices(s, 1);
             load_activity(raw);
         } else {
             native_string_copy(&s->choices[0],
                                s->flow.page == CUSTOM_MATTER_CONFIRM ? "Forget and pair" : "Enable pairing");
-            native_string_copy(&s->choices[1], "Back");
+            native_string_copy(&s->choices[1], "BACK");
             clear_choices(s, 2);
         }
     }
@@ -1444,7 +1575,11 @@ static void show(void *raw, int opening) {
     WORD(base, COMMON_CHOICE_FIRST) = 0;
     WORD(base, COMMON_CHOICE_LAST) = choice_count - 1;
     native_config_layout(raw, &s->config, FIXED_ONE, choice_count);
+    /* A page opens on its checked row, as stock lists do. */
     int selection = opening ? 0 : old_selection;
+    for (int i = 0; opening && i < choice_count; i++)
+        if (s->choice_flags[i] & CHOICE_CHECKED)
+            selection = i;
     if (selection >= choice_count)
         selection = choice_count - 1;
     if (selection < 0)
@@ -1492,9 +1627,9 @@ static void refresh_status(void *raw) {
     if (custom_schedule_page(s->flow.page)) {
         char previous[sizeof(s->detail)];
         bytes_copy(previous, s->detail, sizeof(previous));
-        int minutes = s->flow.hold_minutes;
+        int minutes = s->flow.hold_minutes, on = s->schedule_on;
         schedule_detail(s);
-        if (!same_text(previous, s->detail) || minutes != s->flow.hold_minutes)
+        if (!same_text(previous, s->detail) || minutes != s->flow.hold_minutes || on != s->schedule_on)
             show(raw, 0);
         return;
     }
@@ -1548,7 +1683,7 @@ static void refresh_status(void *raw) {
     if (changed) {
         show(raw, s->flow.page != before);
     }
-    if (s->flow.page == CUSTOM_MATTER_PAIRING && !PTR(raw, LAYER_IMAGE))
+    if (s->flow.page == CUSTOM_MATTER_PAIRING && !PAGE_IMAGE(raw))
         load_image(raw);
 }
 
@@ -1565,9 +1700,24 @@ static void stop_refresh(void *raw) {
 static void schedule_refresh(void *raw) {
     struct custom_state *s = state(raw);
     void *globals = PTR(common(raw), COMMON_GLOBALS);
+#ifdef CUSTOM_LEGACY_ABI
+    stop_refresh(raw);
+    void *request = native_new(0x28);
+    if (!request)
+        return;
+    native_timeout_ctor(request);
+    native_add_ref(request);
+    s->refresh_request = request;
+    unsigned int interval =
+        native_milliseconds_to_interval(custom_activity(s->flow.page) ? REFRESH_ACTIVE_MS : REFRESH_IDLE_MS);
+    native_timeout_init(request, (int)(u32)s, interval, PTR(common(raw), COMMON_EVENT_TARGET), common(raw));
+    void *(*get_timer)(void *) = PTR(PTR(globals, 0), 8);
+    native_enqueue((u8 *)get_timer(globals) + 4, request, 0);
+#else
     native_send_timeout(&s->refresh_request, (u32)s,
                         custom_activity(s->flow.page) ? REFRESH_ACTIVE_MS : REFRESH_IDLE_MS,
                         PTR(common(raw), COMMON_EVENT_TARGET), common(raw), PTR(globals, GLOBALS_TIMER_OFFSET));
+#endif
 }
 static int layer_event(void *raw, void *event, void *target) {
     u32 type = native_event_type(event);
@@ -1582,6 +1732,16 @@ static int layer_event(void *raw, void *event, void *target) {
         }
         return 1;
     }
+#ifdef CUSTOM_LEGACY_ABI
+    /* This ABI dispatches the wheel directly, without a virtual wheel slot. */
+    if (type == EVENT_WHEEL) {
+        int value = native_event_value(event);
+        if (s->flow.page == CUSTOM_HOLD_DURATION)
+            return custom_wheel(raw, value);
+        if (value)
+            s->at_top = 0;
+    }
+#endif
     int result = native_layer_event(raw, event, target);
     /* Old Legal Info consumes a click by stopping its timer and returning
      * exit, bypassing the click vtable. Keep that native cleanup, then
@@ -1632,7 +1792,7 @@ static int draw(void *raw, void *context) {
     int pictured = s->flow.page == CUSTOM_HOME || s->flow.page == CUSTOM_DOOM;
     int inset = SCALED(s, pictured ? PICTURED_INSET : TEXT_INSET);
     y = (s->at_top ? 0 : (int)FLOAT(raw, LAYER_SCROLL_Y)) - y - inset;
-    void *image = PTR(raw, LAYER_IMAGE);
+    void *image = PAGE_IMAGE(raw);
     if (image && (pictured || s->flow.page == CUSTOM_MATTER_PAIRING)) {
         draw_image_fn *draw_image = PTR(PTR(context, 0), CONTEXT_DRAW_IMAGE_SLOT);
 #ifdef CUSTOM_TRACE
@@ -1680,6 +1840,21 @@ static int draw(void *raw, void *context) {
     return 0;
 }
 static int draw_common(void *base, void *context) { return draw((u8 *)base - COMMON_OFFSET, context); }
+/* The schedule tile's subtitle: ON, OFF or ON HOLD, or nothing without a
+ * saved schedule. */
+__attribute__((noinline)) static const char *schedule_subtitle(void) {
+    char status[96];
+    unsigned int fields[4];
+    const char *error;
+    read_text(SCHEDULE_STATUS, status, sizeof(status), "");
+    if (!custom_schedule_status(status, fields, &error) || !fields[0] || *error)
+        return "";
+    if (fields[2])
+        return "ON HOLD";
+    if (fields[1])
+        return "ON";
+    return "OFF";
+}
 static void title(void *screen) {
     enum custom_page root = state(raw_layer(screen))->flow.root;
     /* Local volatile stores prevent an absolute-pointer lookup table: the
@@ -1694,9 +1869,10 @@ static void title(void *screen) {
     if (root == CUSTOM_DOOM)
         heading = "\nDOOM";
     if (root == CUSTOM_SCHEDULE_HOME)
-        heading = "\nSCHEDULE";
+        heading = "\nSCHEDULE MODE";
     native_string_copy((nl_string *)((u8 *)screen + SCREEN_TITLE), heading);
-    native_string_copy((nl_string *)((u8 *)screen + SCREEN_SUBTITLE), "");
+    native_string_copy((nl_string *)((u8 *)screen + SCREEN_SUBTITLE),
+                       root == CUSTOM_SCHEDULE_HOME ? schedule_subtitle() : "");
     native_rebuild_title(screen);
 }
 /* A copy of the drawing context's vtable whose text call lifts the title,
@@ -1712,20 +1888,31 @@ static void subtitle_text(void *context, int x, int y, void *text, int count, in
     draw_text(context, x, y - view->y_offset, text, count, scale, a, b, c);
 }
 /* How far the title rises over the menu glyph, in the gen 3's layout. */
-#define TITLE_LIFT      40
+#define TITLE_LIFT       40
 /* The menu glyph: 80 px, centred this far above the tile's centre at the
  * menu's resting (half) scale; on the gen 1 and gen 2, 44/80 of it, lower. */
-#define GLYPH_SIZE      80
-#define GLYPH_Y         (-120)
-#define GEN2_GLYPH_SIZE 44
-#define GEN2_GLYPH_Y    (-71)
+#define GLYPH_SIZE       80
+#define GLYPH_Y          (-120)
+#define GEN2_GLYPH_SIZE  44
+#define GEN2_GLYPH_Y     (-71)
+/* The gen E's menu settles at 9/16 scale. At rest its glyph shows at
+ * its own 52 px, its top this far above the tile's centre, and its title
+ * rises this far, to the line its own titles take under their glyphs. */
+#define GEN_E_MENU_REST  0.5625f
+#define GEN_E_GLYPH_Y    (-77)
+#define GEN_E_TITLE_LIFT 29
 static int screen_draw(void *screen, void *context) {
     void *globals = PTR(screen, SCREEN_GLOBALS);
     int menu_visible = !native_menu_hidden(globals);
     struct title_context view;
     struct custom_state *s = state(raw_layer(screen));
+    /* The tile's subtitle follows the schedule each time the menu appears. */
+    if (menu_visible && !s->menu_shown && s->flow.root == CUSTOM_SCHEDULE_HOME)
+        title(screen);
+    s->menu_shown = menu_visible;
     if (menu_visible) {
-        view.y_offset = (int)(SCALED(s, TITLE_LIFT) * native_menu_scale(globals));
+        view.y_offset = s->gen_e ? (int)(GEN_E_TITLE_LIFT * native_menu_scale(globals) / GEN_E_MENU_REST)
+                                 : (int)(SCALED(s, TITLE_LIFT) * native_menu_scale(globals));
         view.original = PTR(context, 0);
         bytes_copy(view.vtable, view.original, sizeof(view.vtable));
         PTR(view.vtable, CONTEXT_DRAW_TEXT_SLOT) = subtitle_text;
@@ -1738,12 +1925,22 @@ static int screen_draw(void *screen, void *context) {
         if (!s->menu_glyph) {
             int error = 0;
             enum custom_page root = s->flow.root;
-            s->menu_glyph = native_image_load(root == CUSTOM_ZIGBEE   ? ZIGBEE_GLYPH
-                                              : root == CUSTOM_MATTER ? MATTER_GLYPH
-                                              : root == CUSTOM_THEMES ? THEMES_GLYPH
-                                              : root == CUSTOM_DOOM   ? DOOM_GLYPH
-                                                                      : MENU_GLYPH,
-                                              &error);
+            if (s->gen_e)
+                s->menu_glyph = native_image_load(root == CUSTOM_SCHEDULE_HOME ? GEN_E_SCHEDULE_GLYPH
+                                                  : root == CUSTOM_ZIGBEE      ? GEN_E_ZIGBEE_GLYPH
+                                                  : root == CUSTOM_MATTER      ? GEN_E_MATTER_GLYPH
+                                                  : root == CUSTOM_THEMES      ? GEN_E_THEMES_GLYPH
+                                                  : root == CUSTOM_DOOM        ? GEN_E_DOOM_GLYPH
+                                                                               : GEN_E_MENU_GLYPH,
+                                                  &error);
+            else
+                s->menu_glyph = native_image_load(root == CUSTOM_SCHEDULE_HOME ? SCHEDULE_GLYPH
+                                                  : root == CUSTOM_ZIGBEE      ? ZIGBEE_GLYPH
+                                                  : root == CUSTOM_MATTER      ? MATTER_GLYPH
+                                                  : root == CUSTOM_THEMES      ? THEMES_GLYPH
+                                                  : root == CUSTOM_DOOM        ? DOOM_GLYPH
+                                                                               : MENU_GLYPH,
+                                                  &error);
         }
         if (s->menu_glyph) {
             /* Native menu titles settle at half scale; glyph coordinates
@@ -1751,12 +1948,12 @@ static int screen_draw(void *screen, void *context) {
              * gen 3's own glyphs are. The gen 1's and gen 2's are smaller and lower:
              * 30px showing, centred 59px above the tile's centre. */
             int gen3 = s->display >= GEN3_WIDTH;
-            float scale = native_menu_scale(globals) * 2;
-            float glyph = scale * (gen3 ? 1.0f : (float)GEN2_GLYPH_SIZE / GLYPH_SIZE);
+            float scale = s->gen_e ? native_menu_scale(globals) / GEN_E_MENU_REST : native_menu_scale(globals) * 2;
+            float glyph = scale * (gen3 || s->gen_e ? 1.0f : (float)GEN2_GLYPH_SIZE / GLYPH_SIZE);
+            int glyph_y = gen3 ? GLYPH_Y : s->gen_e ? GEN_E_GLYPH_Y : GEN2_GLYPH_Y;
             draw_scaled_fn *draw_image = PTR(PTR(context, 0), CONTEXT_DRAW_SCALED_SLOT);
-            draw_image(context, (int)(-native_image_width(s->menu_glyph) * glyph / 2),
-                       (int)((gen3 ? GLYPH_Y : GEN2_GLYPH_Y) * scale), s->menu_glyph, native_style(globals),
-                       (int)(glyph * FIXED_ONE), (void *)0);
+            draw_image(context, (int)(-native_image_width(s->menu_glyph) * glyph / 2), (int)(glyph_y * scale),
+                       s->menu_glyph, native_style(globals), (int)(glyph * FIXED_ONE), (void *)0);
         }
     }
     return result;
@@ -1802,26 +1999,56 @@ static int screen_event(void *screen, void *event, void *target) {
     return native_screen_event(screen, event, target);
 }
 
-/* Insert a borrowed screen before Legal Info without changing the stock
+/* Insert a borrowed Schedule screen after the optional integration entries,
+ * before Doom or the first stock entry, without changing the stock
  * menu table or its sentinels. The caller's insertion and lookup own no
  * screen references; its native vector helper owns its buffer allocation. */
 __attribute__((used, noinline)) static void custom_menu_insert(u32 *registers) {
-    if (!custom_same((const char *)registers[1], "legalinfo"))
-        return;
     void *menu = (void *)registers[MENU_OBJECT_REGISTER];
+    /* The entry listed before this lookup's: the legacy name array holds the
+     * current name already; the vector's last screen is the previous one. */
+    int after_lead = 0;
+    if (MENU_NAMES_REGISTER) {
+        u32 n = registers[MENU_NAMES_REGISTER];
+        if (n >= 2)
+            after_lead = custom_menu_lead(((const char **)((u8 *)menu + MENU_NAMES_OFFSET))[n - 2]);
+    } else {
+        u32 begin = WORD(menu, 0x70), end = WORD(menu, 0x74);
+        if (custom_menu_vector_valid(begin, end, WORD(menu, 0x78)) && end > begin) {
+            void *last = *(void **)(end - 4);
+            void *table = (void *)registers[0];
+            after_lead = last == native_menu_lookup(table, "temperature") ||
+                         last == native_menu_lookup(table, "account") || last == native_menu_lookup(table, "update") ||
+                         last == native_menu_lookup(table, "proinfoscreen");
+        }
+    }
+    if (!custom_schedule_insert_before((const char *)registers[1], after_lead))
+        return;
+#ifdef CUSTOM_LEGACY_ABI
+    void *screen = native_menu_lookup((void *)registers[0], "update");
+#else
     void *screen = native_menu_lookup((void *)registers[0], "appsetup");
+#endif
     if (!screen)
         return;
     if (MENU_NAMES_REGISTER) {
-        custom_insert_legacy((const char **)((u8 *)menu + 0x70), (void **)((u8 *)menu + 0xf0),
-                             &registers[MENU_NAMES_REGISTER], &registers[MENU_SCREENS_REGISTER],
-                             &registers[MENU_NEXT_REGISTER], screen);
+#ifdef CUSTOM_LEGACY_ABI
+        /* Leave three slots in the 27-name array for insertion and sentinels. */
+        if (registers[MENU_NAMES_REGISTER] > 24)
+            return;
+#endif
+        custom_insert_legacy((const char **)((u8 *)menu + MENU_NAMES_OFFSET),
+                             (void **)((u8 *)menu + MENU_SCREENS_OFFSET), &registers[MENU_NAMES_REGISTER],
+                             &registers[MENU_SCREENS_REGISTER], &registers[MENU_NEXT_REGISTER], screen);
     } else {
         u32 begin = WORD(menu, 0x70), end = WORD(menu, 0x74), capacity = WORD(menu, 0x78);
         if (!custom_menu_vector_valid(begin, end, capacity))
             return;
         if (end == capacity) {
-            native_menu_grow((u8 *)menu + 0x70, (void *)end, &screen);
+            if (MENU_GROW_APPENDS)
+                native_menu_append((u8 *)menu + 0x70, &screen);
+            else
+                native_menu_grow((u8 *)menu + 0x70, (void *)end, &screen);
         } else {
             *(void **)end = screen;
             WORD(menu, 0x74) = end + 4;
@@ -1872,9 +2099,16 @@ void *custom_factory(void *globals, void *handler, const char *name) {
     native_layer_ctor(raw);
     struct custom_state *s = state(raw);
     s->screen = screen;
+#ifdef CUSTOM_LEGACY_ABI
+    s->flow.root = custom_same(name, "proinfoscreen") ? CUSTOM_MATTER
+                   : custom_same(name, "update")      ? CUSTOM_SCHEDULE_HOME
+                                                      : custom_root(name);
+#else
     s->flow.root = custom_root(name);
+#endif
     s->flow.hold_minutes = 120;
     s->display = display_width();
+    s->gen_e = gen_e_board();
     s->config.text_count = 2;
     s->config.text = s->text;
     s->config.flags = s->flags;
@@ -1892,13 +2126,17 @@ void *custom_factory(void *globals, void *handler, const char *name) {
     PTR(raw, COMMON_OFFSET + 8) = s->layer_vtables + LAYER_THIRD_VPTR;
     PTR(PTR(raw, 0), LAYER_EVENT_SLOT) = layer_event;
     PTR(PTR(raw, COMMON_OFFSET), COMMON_EVENT_SLOT) = common_event;
+#ifndef CUSTOM_LEGACY_ABI
     PTR(PTR(raw, 0), LAYER_CLICK_SLOT) = click;
+#endif
     PTR(PTR(raw, 0), LAYER_DRAW_SLOT) = draw;
     PTR(PTR(raw, 0), LAYER_ENTER_SLOT) = enter_layer;
     PTR(PTR(raw, 0), LAYER_RELOAD_SLOT) = no_reload;
     PTR(PTR(raw, COMMON_OFFSET), COMMON_ENTER_SLOT) = enter_common;
     PTR(PTR(raw, COMMON_OFFSET), COMMON_DRAW_SLOT) = draw_common;
+#ifndef CUSTOM_LEGACY_ABI
     PTR(PTR(raw, 0), LAYER_WHEEL_SLOT) = custom_wheel;
+#endif
     void *base = common(raw);
     if (native_layer_init(base, globals, PTR(template, COMMON_EVENT_TARGET), "nlcustomlayer",
                           WORD(template, COMMON_WIDTH), WORD(template, COMMON_HEIGHT)))

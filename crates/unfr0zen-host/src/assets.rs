@@ -11,6 +11,8 @@ const NESTLOCAL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nestlocal.gz"
 const APPLY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/unfr0zen-apply.gz"));
 /// unfr0zen's settings screens, compiled once, for linking into the unit's nlclient.
 pub const CUSTOM_SCREEN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/custom-screen.o"));
+/// The settings screens for nlclient's legacy ABI.
+pub const CUSTOM_SCREEN_LEGACY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/custom-screen-legacy.o"));
 /// The opt-in managed OpenTherm worker, selected only by an explicit setup option.
 pub const MANAGED_CUSTOM_SCREEN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/managed-custom-screen.o"));
 /// The gen 1's and gen 2's Sensors views' registration helper, compiled for in-memory linking.
@@ -89,7 +91,7 @@ pub fn theme() -> Overlay {
     files.extend(
         THEMES
             .iter()
-            .map(|(name, data)| (format!("{}/{name}", unfr0zen_core::diamond3::scratch::THEMES), 0o644, data.to_vec())),
+            .map(|(name, data)| (format!("{}/{name}", unfr0zen_core::common::scratch::THEMES), 0o644, data.to_vec())),
     );
     Overlay { directories: Vec::new(), files }
 }

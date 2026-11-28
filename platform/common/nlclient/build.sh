@@ -11,20 +11,29 @@ set -eu
 }
 dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 mkdir -p "$1"
-# Explicit native payload mode selector. Mode 4 is the managed supply-control
-# worker; the ordinary build (mode 0) remains read-only.
+# Explicit native payload mode selector; legacy remains read-only.
 ot_mode=${UNFR0ZEN_OT_SUPPLY_EXPERIMENT:-0}
 case "$ot_mode" in 0|1|2|3|4) ;; *) echo "invalid experimental OpenTherm mode" >&2; exit 2 ;; esac
-for name in custom_screen rcs_screen; do
-    case "$name" in
+for variant in custom_screen custom_screen_legacy rcs_screen; do
+    experiment=0
+    flags=
+    case "$variant" in
         custom_screen)
+            name=custom_screen
+            experiment=$ot_mode
             if [ "$ot_mode" = 4 ]; then output=managed-custom-screen.o; else output=custom-screen.o; fi
             ;;
-        rcs_screen) output=j49-rcs-screen.o ;;
+        custom_screen_legacy)
+            name=custom_screen
+            output=custom-screen-legacy.o
+            flags=-DCUSTOM_LEGACY_ABI
+            ;;
+        rcs_screen)
+            name=rcs_screen
+            output=j49-rcs-screen.o
+            ;;
     esac
-    experiment=0
-    [ "$name" != custom_screen ] || experiment=$ot_mode
     clang -DUNFR0ZEN_OT_SUPPLY_EXPERIMENT="$experiment" --target=arm-linux-gnueabihf -march=armv7-a -marm -mfpu=vfpv3-d16 -mfloat-abi=hard \
-        -std=c11 -O2 -fPIE -ffreestanding -fno-builtin -fno-stack-protector -fno-unwind-tables \
-        -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -c "$dir/src/$name.c" -o "$1/$output"
+        -std=c11 -O2 -fPIE -ffreestanding -fno-builtin -fno-stack-protector -fno-jump-tables -fno-unwind-tables \
+        -fno-asynchronous-unwind-tables -Wall -Wextra -Werror $flags -c "$dir/src/$name.c" -o "$1/$output"
 done

@@ -1,22 +1,22 @@
 {
   "stock_sha256": "67596bb71d0225a3b54966e96cc19bc469c0e593ee72e37bfe96fc30a3741bb7",
-  "screen_sha256": "4f565fd13cf4d7cb5c00e1248d659747ef5a18c37c718c111b0423aff0b37d1c",
-  "screen_size": 5203300,
-  "entry": 5334372,
-  "read_entry": 5334488,
-  "socket_entry": 5334512,
-  "temperature_entry": 5334580,
-  "result_entry": 5334656,
-  "guard_entry": 5334668,
-  "reply_entry": 5334684,
-  "payload_offset": 5203300,
+  "screen_sha256": "17e62f8109e0e302bd35a3be90893cdae6293a4aca82af6829daf55ddd37cfe8",
+  "screen_size": 5205753,
+  "entry": 5336828,
+  "read_entry": 5336944,
+  "socket_entry": 5336968,
+  "temperature_entry": 5337036,
+  "result_entry": 5337112,
+  "guard_entry": 5337124,
+  "reply_entry": 5337140,
+  "payload_offset": 5205756,
   "payload_size": 1050,
-  "payload_sha256": "8ee1977d5200c97eabc5b23636b132f4deafad06776bcb7589963731da1361b9",
+  "payload_sha256": "750c025790e50a6b8854a7271ec63d25c13f18bfdd7e3e9bdda54876be7e5d08",
   "machine_payload_size": 364,
-  "machine_payload_sha256": "5a54825356a30d1d407e004357bdf82dfe85e051931eabe74a1dbfca1cf08fc4",
-  "ui_address": 5334736,
+  "machine_payload_sha256": "827eaa8ec70b5bcc85b8215a2d72934e2eec4158ce95a67bfacb188f0e15e009",
+  "ui_address": 5337192,
   "ui_size": 686,
-  "ui_sha256": "cd119caefa593b3dcc692a0f2eb7d316dfe3ed7eb4061d15dda921a4720debc0",
+  "ui_sha256": "7402e81baba7c608bf93fe8c6f7747a9a11256b2d326f6452c0d9d14edb5094a",
   "ui_bindings": {
     "rcs_add_layer": 334184,
     "rcs_add_screen": 334312,
@@ -35,113 +35,115 @@
     "strcmp": 179908
   },
   "ui_symbols": {
-    "custom_factory": 5334736,
-    "rcs_post_reading": 5334992,
-    "rcs_read_command": 5335120
+    "custom_factory": 5337192,
+    "rcs_post_reading": 5337448,
+    "rcs_read_command": 5337576,
+    "$a": 5337448,
+    "$d": 5337432,
+    "rcs_add_layer": 334184,
+    "rcs_add_screen": 334312,
+    "rcs_associated": 616968,
+    "rcs_interval": 177004,
+    "rcs_layer_lookup": 334240,
+    "rcs_layer_new": 1672748,
+    "rcs_native_post": 442752,
+    "rcs_native_read": 182140,
+    "rcs_poll": 175456,
+    "rcs_screen.c": 0,
+    "rcs_screen_lookup": 334364,
+    "rcs_screen_new": 1681144,
+    "rcs_string_clear": 183880,
+    "rcs_string_find": 174112,
+    "strcmp": 179908
   },
-  "output_size": 5204350,
-  "output_sha256": "78b36d5e882c87f3c6f28631a7c2e8f75a1d80be759a8e7d98e1b78d1f9069af",
-  "journal_sha256": "14e50041a63fd785b17f93c9a6a6d47c159c23117b844910ee7a8e3254c24a5d",
+  "output_size": 5206806,
+  "output_sha256": "7f30ff4b47336bf3bbe1c58c105182f53f264d68d4897a7a73f479b26963c300",
+  "journal_sha256": "418fe2455e674e02be0cea1bac699f58349a5f9a87888dc79a549e64f6fa2d20",
   "sites": [
     {
-      "address": 294536,
-      "offset": 261768,
+      "after": "1b3c13ea",
       "before": "401105e3",
-      "after": "b53913ea"
+      "offset": 261768
     },
     {
-      "address": 294548,
-      "offset": 261780,
+      "after": "0000a0e3",
       "before": "2488ffeb",
-      "after": "0000a0e3"
+      "offset": 261780
     },
     {
-      "address": 1317828,
-      "offset": 1285060,
+      "after": "010056e3",
       "before": "680056e3",
-      "after": "010056e3"
+      "offset": 1285060
     },
     {
-      "address": 1318004,
-      "offset": 1285236,
+      "after": "0000a0e1",
       "before": "002088e5",
-      "after": "0000a0e1"
+      "offset": 1285236
     },
     {
-      "address": 1318012,
-      "offset": 1285244,
+      "after": "c1540feb",
       "before": "6ea0fbeb",
-      "after": "5b520feb"
+      "offset": 1285244
     },
     {
-      "address": 1318208,
-      "offset": 1285440,
+      "after": "8a540feb",
       "before": "8daafbeb",
-      "after": "24520feb"
+      "offset": 1285440
     },
     {
-      "address": 1321004,
-      "offset": 1288236,
+      "after": "0d520feb",
       "before": "7a3cfceb",
-      "after": "a74f0feb"
+      "offset": 1288236
     },
     {
-      "address": 1681000,
-      "offset": 1648232,
+      "after": "6df20dea",
       "before": "ec0090e5",
-      "after": "07f00dea"
+      "offset": 1648232
     },
     {
-      "address": 1316952,
-      "offset": 1284184,
+      "after": "42560feb",
       "before": "48aafceb",
-      "after": "dc530feb"
+      "offset": 1284184
     },
     {
-      "address": 1316956,
-      "offset": 1284188,
+      "after": "f4550fea",
       "before": "1c1a0fe3",
-      "after": "8e530fea"
+      "offset": 1284188
     },
     {
-      "address": 1132364,
-      "offset": 1099596,
+      "after": "beffffea",
       "before": "b0ffff0a",
-      "after": "beffffea"
+      "offset": 1099596
     },
     {
-      "address": 2325236,
-      "offset": 2292468,
+      "after": "347d0beb",
       "before": "fcfdfdeb",
-      "after": "ce7a0beb"
+      "offset": 2292468
     },
     {
-      "address": 2325244,
-      "offset": 2292476,
+      "after": "457d0bea",
       "before": "e0ffffea",
-      "after": "df7a0bea"
+      "offset": 2292476
     },
     {
-      "address": 5175584,
-      "offset": 5110048,
+      "after": "50705100",
       "before": "6c373a00",
-      "after": "b8665100"
+      "offset": 5110048
     },
     {
-      "address": 5175588,
-      "offset": 5110052,
+      "after": "3c171400",
       "before": "0cd01300",
-      "after": "3c171400"
+      "offset": 5110052
     },
     {
-      "offset": 292,
-      "before": "64650000",
-      "after": "7e690000"
+      "after": "16730000",
+      "before": "f96e0000",
+      "offset": 292
     },
     {
-      "offset": 296,
-      "before": "64650000",
-      "after": "7e690000"
+      "after": "16730000",
+      "before": "f96e0000",
+      "offset": 296
     }
   ],
   "reference": "Debian clang 19.1.7 + GNU arm-none-eabi-ld; independent assembly, native bindings, full-file construction and UFP1 journal"

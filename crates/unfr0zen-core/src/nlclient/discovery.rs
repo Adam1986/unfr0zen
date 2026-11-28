@@ -1,5 +1,6 @@
-//! Resolve native addresses from this ELF's imports, registrations and code.
-//! Reviewed instruction shapes name the build, never select addresses.
+//! Resolve modern native addresses from this ELF's imports, registrations and code.
+//! Reviewed instruction shapes name modern builds, never select addresses.
+//! The distinct 5.6-7 ABI uses bindings guarded by the complete stock hash.
 use super::{
     arm::{Arm, Ins, Op, Value},
     elf::{bytes, half, string, word, Elf},
@@ -8,6 +9,7 @@ use crate::shell::sha256_hex;
 use crate::{device, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+mod legacy;
 const IMPORTS: [(&str, &str); 11] = [
     ("native_new", "_Znwj"),
     ("native_string_ctor", "_ZN8nlStringC1Ev"),
@@ -29,6 +31,21 @@ const HANDOVER_IMPORTS: [(&str, &str); 6] = [
     ("native_kill", "kill"),
     ("native_usleep", "usleep"),
     ("native_getpid", "getpid"),
+];
+/// The gen 2's 5.9.1-6 nlclient, whose Legal Info layer reaches no image,
+/// and where its text natives are: each one's reviewed 5.9.4-5 instruction
+/// shape, at the same distance from its neighbours as there.
+const J49_5_9_1_6: &str = "fd5831409d01ef4a3f08a0cf5ae72dcbad61ee7629d81709cf9b63929dbf3a8d";
+const J49_5_9_1_6_TEXT_NATIVES: [(&str, u32); 9] = [
+    ("native_config_invalidate", 0x2d2960),
+    ("native_config_layout", 0x1842a0),
+    ("native_image_load", 0x2deff4),
+    ("native_style", 0x54b40),
+    ("native_config_y", 0x2d25e0),
+    ("native_config_draw", 0x2d6d60),
+    ("native_image_width", 0x2de91c),
+    ("native_image_height", 0x2de930),
+    ("native_scroll_draw", 0x1833f0),
 ];
 const EGL_IMPORTS: [(&str, &str); 2] =
     [("native_egl_swap", "eglSwapBuffers"), ("native_pthread_create", "pthread_create")];
@@ -102,7 +119,7 @@ fn swap_call(elf: &Elf, stub: u32) -> Result<u32> {
     }
     unique(sites, "eglSwapBuffers calls")
 }
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Discovery {
     pub factory: u32,
     pub native_api: BTreeMap<String, u32>,
@@ -114,9 +131,10 @@ pub struct Discovery {
     /// Per reviewed variant, how many natives' evidence it matches.
     pub matches: BTreeMap<String, usize>,
     /// The reviewed variant whose instruction shapes this build has, if any.
-    /// Every build must pass the structural discovery: addresses, layouts,
-    /// call shapes, each native's own shape and the library calls it makes.
-    /// A build no variant's shapes match is patched on that alone.
+    /// Modern builds pass structural discovery: addresses, layouts, call shapes,
+    /// each native's own shape and the library calls it makes. A modern build
+    /// no variant's shapes match is patched on that alone. The 5.6-7 variant
+    /// requires the complete reviewed executable's hash instead.
     pub variant: Option<String>,
     pub stock_sha256: String,
     pub validation: String,
@@ -400,51 +418,58 @@ fn brightness(elf: &Elf) -> Option<Brightness> {
     let calls_to = |target: u32| {
         words.iter().enumerate().filter(move |&(_, (at, w))| branch_target(at, w, true) == Some(target)).map(|(i, _)| i)
     };
-    let [reference] = references(elf, &words, string)[..] else {
-        return None;
-    };
-    let referenced = words.at(reference).0;
-    let set = words
-        .iter()
-        .filter_map(|(at, w)| branch_target(at, w, true))
-        .filter(|target| (referenced.saturating_sub(0x100)..=referenced).contains(target))
-        .max()?;
-    let start = words.index(set)?;
-    // str r1, [rN, #mode]
-    let mode =
-        (start..(start + 16).min(words.len())).map(|j| words.at(j)).find(|(_, w)| w & 0xfff0_f000 == 0xe580_1000)?.1
-            & 0xfff;
     let mut found = Vec::new();
-    for call in calls_to(set) {
-        // bl accessor, then (within a few) bl set.
-        let Some(accessor) = (call.saturating_sub(3)..call).rev().find_map(|j| {
-            let (at, w) = words.at(j);
-            branch_target(at, w, true)
-        }) else {
-            continue;
-        };
-        let first = words.index(accessor)?;
-        let Some(globals) = (first..(first + 4).min(words.len()))
-            .map(|j| words.at(j).1)
-            .find(|w| w & 0xffff_f000 == 0xe590_0000)
-            .map(|w| w & 0xfff)
+    // Inlining the setter can leave more than one reference to its log.
+    // The callable setter must still have the screen's accessor and apply.
+    for reference in references(elf, &words, string) {
+        let referenced = words.at(reference).0;
+        let Some(set) = words
+            .iter()
+            .filter_map(|(at, w)| branch_target(at, w, true))
+            .filter(|target| (referenced.saturating_sub(0x100)..=referenced).contains(target))
+            .max()
         else {
             continue;
         };
-        for j in call + 1..(call + 12).min(words.len()) {
-            let (at, w) = words.at(j);
-            let Some(apply) = branch_target(at, w, true).filter(|&t| t != accessor) else {
+        let Some(start) = words.index(set) else { continue };
+        // str r1, [rN, #mode]
+        let Some((_, store)) =
+            (start..(start + 16).min(words.len())).map(|j| words.at(j)).find(|(_, w)| w & 0xfff0_f000 == 0xe580_1000)
+        else {
+            continue;
+        };
+        let mode = store & 0xfff;
+        for call in calls_to(set) {
+            // bl accessor, then (within a few) bl set.
+            let Some(accessor) = (call.saturating_sub(3)..call).rev().find_map(|j| {
+                let (at, w) = words.at(j);
+                branch_target(at, w, true)
+            }) else {
                 continue;
             };
-            if let Some(high) = high_level(&words, words.index(apply)?, mode) {
-                found.push((apply, globals, high));
+            let Some(first) = words.index(accessor) else { continue };
+            let Some(globals) = (first..(first + 4).min(words.len()))
+                .map(|j| words.at(j).1)
+                .find(|w| w & 0xffff_f000 == 0xe590_0000)
+                .map(|w| w & 0xfff)
+            else {
+                continue;
+            };
+            for j in call + 1..(call + 12).min(words.len()) {
+                let (at, w) = words.at(j);
+                let Some(apply) = branch_target(at, w, true).filter(|&t| t != accessor) else {
+                    continue;
+                };
+                if let Some(high) = words.index(apply).and_then(|at| high_level(&words, at, mode)) {
+                    found.push((set, apply, globals, mode, high));
+                }
             }
         }
     }
     found.sort();
     found.dedup();
     match found[..] {
-        [(apply, globals, high)] => Some(Brightness { set, apply, globals, mode, high }),
+        [(set, apply, globals, mode, high)] => Some(Brightness { set, apply, globals, mode, high }),
         _ => None,
     }
 }
@@ -556,9 +581,25 @@ fn group_end(elf: &Elf, vptr: u32) -> Result<u32> {
     Ok(end)
 }
 pub fn discover(data: &[u8]) -> Result<Discovery> {
-    match survey(data)? {
-        (found, None) => Ok(found),
-        (_, Some(objection)) => device(format!("Native discovery: {objection}")),
+    let found = match survey(data)? {
+        (found, None) => found,
+        (_, Some(objection)) => return device(format!("Native discovery: {objection}")),
+    };
+    *LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(found.clone());
+    Ok(found)
+}
+
+/// The last executable discover accepted: a setup's screen build and its
+/// theme bindings discover the same nlclient, which takes the unit longest.
+static LAST: std::sync::Mutex<Option<Discovery>> = std::sync::Mutex::new(None);
+
+/// discover, for an executable whose SHA-256 the caller already has: the last
+/// discovery again when it was of this executable.
+pub fn discover_hashed(data: &[u8], sha256: &str) -> Result<Discovery> {
+    let last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    match last {
+        Some(found) if found.stock_sha256 == sha256 => Ok(found),
+        _ => discover(data),
     }
 }
 /// What discovery finds, and why the build is refused when it is: every
@@ -566,6 +607,9 @@ pub fn discover(data: &[u8]) -> Result<Discovery> {
 /// targets of calls, so this holds a reviewed build too. A review of a new
 /// build starts from the findings whatever the objection.
 pub fn survey(data: &[u8]) -> Result<(Discovery, Option<String>)> {
+    if super::legacy_abi(data) {
+        return legacy::survey(data).map(|found| (found, None));
+    }
     survey_with(data, brightness)
 }
 
@@ -628,14 +672,27 @@ fn survey_with(data: &[u8], find_brightness: fn(&Elf) -> Option<Brightness>) -> 
     require(lc.len() >= 2 && sc.len() >= 3, "factory call graph incomplete")?;
     require(lc[0] == sc[0] && sc[0] == api["native_new"], "factory allocator mismatch")?;
     api.insert("native_layer_ctor".into(), lc[1]);
-    api.insert("native_screen_ctor".into(), sc[1]);
     let (ls, _) = arm.stores(lc[1], None)?;
-    let (ss, ssizes) = arm.stores(screen, Some(api["native_new"]))?;
+    let (mut ss, ssizes) = arm.stores(screen, Some(api["native_new"]))?;
+    // The factory sets Legal Info's vtables after the base constructor, or
+    // calls Legal Info's own constructor, which calls the base one first.
+    if ss.contains_key(&0) {
+        api.insert("native_screen_ctor".into(), sc[1]);
+    } else {
+        let base =
+            *arm.calls(sc[1])?.first().ok_or_else(|| crate::Error::Device("missing base screen constructor".into()))?;
+        api.insert("native_screen_ctor".into(), base);
+        ss = arm.stores(sc[1], None)?.0;
+    }
     let (_, lsizes) = arm.stores(layer, Some(api["native_new"]))?;
-    require(
-        ssizes == [Some(Value::Number(0xf0))] && lsizes == [Some(Value::Number(0x140))],
-        "unrecognised allocation sizes",
-    )?;
+    // The Legal Info layer and where its nlLayer part starts: 5.9.1-6's has
+    // one more string (its page text index at +0xa0, the string at +0xa4).
+    let (primary, common_offset) = match lsizes.as_slice() {
+        [Some(Value::Number(0x140))] => (0x140, 0xa4),
+        [Some(Value::Number(0x15c))] => (0x15c, 0xc0),
+        _ => (0, 0),
+    };
+    require(ssizes == [Some(Value::Number(0xf0))] && primary != 0, "unrecognised allocation sizes")?;
     let (lv, sv) = (number(&ls, 0)?, number(&ss, 0)?);
     for vptr in [lv, sv] {
         require(
@@ -645,7 +702,7 @@ fn survey_with(data: &[u8], find_brightness: fn(&Elf) -> Option<Brightness>) -> 
         )?;
     }
     let common = elf.read(lv - 12)?;
-    require(common == 0xa4, "unrecognised common base adjustment")?;
+    require(common == common_offset, "unrecognised common base adjustment")?;
     let parts = [number(&ls, common as i32)?, number(&ls, common as i32 + 4)?, number(&ls, common as i32 + 8)?];
     require(number(&ss, 0xec)? == 0, "unrecognised screen constructor stores")?;
     let second = number(&ss, 4)?;
@@ -666,7 +723,7 @@ fn survey_with(data: &[u8], find_brightness: fn(&Elf) -> Option<Brightness>) -> 
         "thunk adjustment mismatch",
     )?;
     let mut layout = BTreeMap::from([
-        ("PRIMARY_SIZE".into(), 0x140),
+        ("PRIMARY_SIZE".into(), primary),
         ("COMMON_OFFSET".into(), common),
         ("LAYER_VTABLE_SIZE".into(), group_end(&elf, parts[2])? - lv + 12),
         ("SCREEN_VTABLE_SIZE".into(), group_end(&elf, third)? - sv + 8),
@@ -678,7 +735,13 @@ fn survey_with(data: &[u8], find_brightness: fn(&Elf) -> Option<Brightness>) -> 
         ("SCREEN_TITLE_SLOT".into(), title),
     ]);
     api.insert("native_screen_vtable".into(), sv);
-    let init = sc[2];
+    // The screen's composition is the factory's first call into its own code
+    // after the constructor; a build may assign an nlString in between.
+    let imported_at: BTreeSet<u32> = imports.values().copied().collect();
+    let init = *sc[2..]
+        .iter()
+        .find(|a| !imported_at.contains(a))
+        .ok_or_else(|| crate::Error::Device("missing screen composition call".into()))?;
     let ic = arm.calls(init)?;
     require(ic.len() >= 5, "screen composition call graph incomplete")?;
     require(
@@ -701,41 +764,51 @@ fn survey_with(data: &[u8], find_brightness: fn(&Elf) -> Option<Brightness>) -> 
     }
     let enter = elf.read(lv + 0x2c)?;
     let mut draw = elf.read(lv + 0x28)?;
-    let ec = arm.calls(enter)?;
-    let mut dc = arm.calls(draw)?;
-    // A build may keep the draw's visibility guard in a wrapper around the
-    // drawing itself: the wrapper calls the guard, then the body, whose calls
-    // follow the guard's in a build that draws in one function.
-    if let [guard, body] = dc[..] {
-        let mut calls = vec![guard];
-        calls.extend(arm.calls(body)?);
-        (draw, dc) = (body, calls);
-    }
-    require([4, 5].contains(&ec.len()) && [10, 11].contains(&dc.len()), "Legal Info lifecycle call shape changed")?;
-    api.insert("native_config_invalidate".into(), ec[3]);
-    let wrapper = unique(arm.tails(enter)?, "layout wrapper")?;
-    api.insert("native_config_layout".into(), unique(arm.tails(wrapper)?, "layout implementation")?);
-    let image_calls = arm.calls(ec[2])?;
-    require([3, 4].contains(&image_calls.len()), "image helper call shape changed")?;
-    require(dc[1] == dc[5] && dc[1] == dc[7], "renderer style calls disagree")?;
-    for (name, value) in [
-        ("native_image_load", image_calls[1]),
-        ("native_style", dc[1]),
-        ("native_config_y", dc[4]),
-        ("native_config_draw", dc[6]),
-        ("native_image_width", dc[8]),
-        ("native_scroll_draw", dc[9]),
-    ] {
-        api.insert(name.into(), value);
-    }
-    let code = arm.code(dc[8], Some(64))?;
-    let mut heights = Vec::new();
-    for (i, ins) in code.iter().enumerate() {
-        if ins.name == "ldr" && ins.text == "r0, [r0, #8]" {
-            heights.push(if i > 0 && code[i - 1].text == "ip, sp" { code[i - 1].address } else { ins.address });
+    let (wrapper, image_helper) = if sha256_hex(data) == J49_5_9_1_6 {
+        // Its Legal Info layer draws random text, without the image through
+        // whose helpers other builds' natives are found.
+        for (name, value) in J49_5_9_1_6_TEXT_NATIVES {
+            api.insert(name.into(), value);
         }
-    }
-    api.insert("native_image_height".into(), unique(heights, "image height getter")?);
+        (0x1843d8, None)
+    } else {
+        let ec = arm.calls(enter)?;
+        let mut dc = arm.calls(draw)?;
+        // A build may keep the draw's visibility guard in a wrapper around the
+        // drawing itself: the wrapper calls the guard, then the body, whose calls
+        // follow the guard's in a build that draws in one function.
+        if let [guard, body] = dc[..] {
+            let mut calls = vec![guard];
+            calls.extend(arm.calls(body)?);
+            (draw, dc) = (body, calls);
+        }
+        require([4, 5].contains(&ec.len()) && [10, 11].contains(&dc.len()), "Legal Info lifecycle call shape changed")?;
+        api.insert("native_config_invalidate".into(), ec[3]);
+        let wrapper = unique(arm.tails(enter)?, "layout wrapper")?;
+        api.insert("native_config_layout".into(), unique(arm.tails(wrapper)?, "layout implementation")?);
+        let image_calls = arm.calls(ec[2])?;
+        require([3, 4].contains(&image_calls.len()), "image helper call shape changed")?;
+        require(dc[1] == dc[5] && dc[1] == dc[7], "renderer style calls disagree")?;
+        for (name, value) in [
+            ("native_image_load", image_calls[1]),
+            ("native_style", dc[1]),
+            ("native_config_y", dc[4]),
+            ("native_config_draw", dc[6]),
+            ("native_image_width", dc[8]),
+            ("native_scroll_draw", dc[9]),
+        ] {
+            api.insert(name.into(), value);
+        }
+        let code = arm.code(dc[8], Some(64))?;
+        let mut heights = Vec::new();
+        for (i, ins) in code.iter().enumerate() {
+            if ins.name == "ldr" && ins.text == "r0, [r0, #8]" {
+                heights.push(if i > 0 && code[i - 1].text == "ip, sp" { code[i - 1].address } else { ins.address });
+            }
+        }
+        api.insert("native_image_height".into(), unique(heights, "image height getter")?);
+        (wrapper, Some(ec[2]))
+    };
     let event = elf.read(lv + 0x14)?;
     let legacy = arm.code(event, None)?[0].name != "b";
     let handler = if legacy { event } else { unique(arm.tails(event)?, "layer event handler")? };
@@ -764,12 +837,14 @@ fn survey_with(data: &[u8], find_brightness: fn(&Elf) -> Option<Brightness>) -> 
         ("screen_composition".into(), init),
         ("layer_enter".into(), enter),
         ("layer_draw".into(), draw),
-        ("image_helper".into(), ec[2]),
         ("layer_event".into(), event),
         ("layout_wrapper".into(), wrapper),
         ("screen_title".into(), elf.read(sv + title)?),
         ("generic_event".into(), generic),
     ]);
+    if let Some(helper) = image_helper {
+        anchors.insert("image_helper".into(), helper);
+    }
     let known: serde_json::Value =
         serde_json::from_str(include_str!("abi_shapes.json")).map_err(|e| crate::Error::Device(e.to_string()))?;
     // Screen port additions: real activity notification and periodic refresh.
@@ -990,9 +1065,10 @@ fn roles(arm: &Arm, api: &BTreeMap<String, u32>, anchors: &BTreeMap<String, u32>
         }),
         ("native_layer_wheel", {
             let code = body("native_layer_wheel")?;
+            // The ring's 16.16 delta, negated; a 480 px screen scales it too.
             calls(&code) == 2
                 && code.iter().any(|i| i.name == "vcvt.f32.s32")
-                && code.iter().any(|i| i.name == "vdiv.f32")
+                && code.iter().any(|i| i.name == "vneg.f32")
         }),
         ("native_screen_init", {
             let code = body("native_screen_init")?;
@@ -1085,16 +1161,16 @@ fn dial(elf: &Elf, imports: &BTreeMap<String, u32>) -> Result<Dial> {
 }
 /// The gen 2's nlARMFramebuffer (Framebuffer). Its init maps fb0 with
 /// `mmap(0, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)` and stores the
-/// address; its flip pans with FBIOPAN_DISPLAY. Only an EXEC build: a PIE's
-/// vtable slot would need a relocation the patch doesn't write.
+/// address; its flip pans with FBIOPAN_DISPLAY. In a PIE the vtable slot
+/// must carry the load bias's relocation, as every slot the patch writes.
 fn framebuffer(elf: &Elf, arm: &Arm, imports: &BTreeMap<String, u32>) -> Result<Framebuffer> {
-    require(half(elf.data, 16)? == 2, "framebuffer hand-over needs an EXEC build")?;
     let (mmap, ioctl) = match (imports.get("mmap"), imports.get("ioctl")) {
         (Some(&m), Some(&i)) => (m, i),
         _ => return device("framebuffer hand-over needs mmap and ioctl"),
     };
     let vtable = primary_vtable(elf, "16nlARMFramebuffer")?;
     let (init, slot) = (elf.read(vtable)?, vtable + 8);
+    relocated(elf, slot, "framebuffer vtable")?;
     let flip = elf.read(slot)?;
     let target = |i: &Ins| i.ops.first().and_then(Op::imm);
     let code = arm.body(flip)?;
@@ -1127,12 +1203,16 @@ fn framebuffer(elf: &Elf, arm: &Arm, imports: &BTreeMap<String, u32>) -> Result<
         .find_map(|i| field(i, "r1").filter(|(b, _)| *b == this))
         .ok_or_else(|| crate::Error::Device("framebuffer mapping length not stored".into()))?
         .1;
-    // The fifth argument, fb0's descriptor, goes on the stack from a field.
+    // The fifth argument, fb0's descriptor, goes on the stack from a field:
+    // stored alone, or first of a store multiple with the sixth.
     let stacked = before
         .iter()
         .rev()
-        .find(|i| i.name == "str" && i.ops.get(1).and_then(Op::mem) == Some(("sp", 0, false)))
-        .and_then(|i| i.ops.first()?.reg())
+        .find_map(|i| match i.name.as_str() {
+            "str" if i.ops.get(1).and_then(Op::mem) == Some(("sp", 0, false)) => i.ops.first()?.reg(),
+            "stm" if i.ops.first()?.reg() == Some("sp") => i.ops.get(1)?.reg(),
+            _ => None,
+        })
         .ok_or_else(|| crate::Error::Device("framebuffer descriptor not passed".into()))?;
     let fd = before
         .iter()
@@ -1243,12 +1323,20 @@ fn activity(
             if j < 3 || c[j - 1].name != "bl" {
                 continue;
             }
-            if !c[j - 3..j - 1].iter().any(|i| i.name == "ldr" && i.text == "r0, [r4, #0x70]") {
+            // The client: its globals at +0x70 are loaded for the marking call,
+            // from whichever register the build keeps the client in.
+            let Some(client) = c[j - 3..j - 1].iter().find_map(|i| {
+                (i.name == "ldr")
+                    .then(|| i.text.strip_prefix("r0, [")?.strip_suffix(", #0x70]"))
+                    .flatten()
+                    .filter(|r| !matches!(*r, "sp" | "pc"))
+            }) else {
                 continue;
-            }
+            };
+            let base = format!("r0, [{client}, #");
             let dest: Vec<_> = c
                 .iter()
-                .filter(|i| i.address > address && i.name == "ldr" && i.text.starts_with("r0, [r4, #"))
+                .filter(|i| i.address > address && i.name == "ldr" && i.text.starts_with(&base))
                 .filter_map(|i| i.ops[1].mem().map(|(_, d, _)| d as u32))
                 .collect();
             if dest.len() == 1 {
@@ -1294,15 +1382,16 @@ fn activity(
     let vtable = unique(vtables, "globals primary vtable")?;
     let mark_shape = arm.fingerprint(mark)?;
     let mut getters = Vec::new();
-    for slot in [0x10, 0x18] {
+    for slot in [0x10, 0x18, 0x20] {
         let getter = elf.read(vtable + slot)?;
         let shapes = serde_json::json!({"mark": mark_shape, "client": arm.fingerprint(getter)?});
         if known["activity_variants"].as_array().is_some_and(|v| v.contains(&shapes)) {
             getters.push(getter);
         }
     }
-    // The client accessor's slot differs by generation (0x18 on the gen 3,
-    // 0x10 on the gen 2) and both slots hold plain getters, so a build no
+    // The client accessor's slot differs by build (0x18 on the gen 3, 0x20
+    // on its 6.0-6, whose globals' vtable starts with two more methods, 0x10
+    // on the gen 2) and all hold plain getters, so a build no
     // reviewed shapes name gets the gen 3's: the screen checks the client's
     // back-pointer before using it, so a wrong slot costs the display wake,
     // not a crash.
@@ -1381,16 +1470,16 @@ mod tests {
 
     /// A private nlclient sample, when this checkout has one (see
     /// tests/nlclient_golden.rs).
-    fn sample() -> Option<Vec<u8>> {
+    fn sample(name: &str) -> Option<Vec<u8>> {
         let dir = std::env::var_os("NLCLIENT_FIRMWARE_DIR")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::Path::new(env!("UNFR0ZEN_ROOT")).join(".work/firmware"));
-        std::fs::read(dir.join("nlclient-gen3-2019")).ok()
+        std::fs::read(dir.join(name)).ok()
     }
 
     #[test]
     fn a_build_without_the_brightness_managers_shape_is_still_set_up() {
-        let Some(data) = sample() else {
+        let Some(data) = sample("nlclient-gen3-2019") else {
             eprintln!("No private nlclient sample");
             return;
         };
@@ -1401,5 +1490,16 @@ mod tests {
         for name in ["native_set_brightness", "native_apply_brightness"] {
             assert!(!found.evidence.contains_key(name) && !found.fingerprints.contains_key(name), "{name}");
         }
+    }
+
+    #[test]
+    fn onyx_discovers_brightness_despite_multiple_log_references() {
+        let Some(data) = sample("nlclient-genE-6.5-14") else {
+            eprintln!("No private Onyx nlclient sample");
+            return;
+        };
+        let found = brightness(&Elf::parse(&data).unwrap()).expect("Onyx's brightness manager");
+        assert_eq!((found.globals, found.mode, found.high), (0x4b4, 8, 28));
+        assert_eq!((found.set, found.apply), (0x233830, 0x233dbc));
     }
 }

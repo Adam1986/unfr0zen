@@ -14,6 +14,13 @@ use crate::{device, Result};
 use sha2::Digest;
 use std::io::Read;
 
+/// The reviewed 5.6-7 build uses 32-byte strings and a distinct native UI ABI.
+pub const LEGACY_SHA256: &str = "e9b4f67b1e6c422a1bbe0c9bfd5aa6a63184010cc663b64374132553d393d741";
+
+pub fn legacy_abi(source: &[u8]) -> bool {
+    sha256_hex(source) == LEGACY_SHA256
+}
+
 pub const BINARY: &str = "nestlabs/sbin/nlclient";
 pub const ORIGINAL: &str = "etc/unfr0zen/nlclient.original";
 pub const JOURNAL: &str = "etc/unfr0zen/nlclient.undo.gz";
@@ -27,7 +34,11 @@ pub const GLYPH: &str = "nestlabs/share/images/G_unfr0zen_glyph_80px.png";
 pub const GLYPH_BYTES: &[u8] =
     include_bytes!(concat!(env!("UNFR0ZEN_ROOT"), "/platform/common/nlclient/assets/unfr0zen-glyph.png"));
 /// The other settings entries' menu glyphs, for every section.
-pub const SECTION_GLYPHS: [(&str, &[u8]); 4] = [
+pub const SECTION_GLYPHS: [(&str, &[u8]); 5] = [
+    (
+        "nestlabs/share/images/G_unfr0zen_schedule_80px.png",
+        include_bytes!(concat!(env!("UNFR0ZEN_ROOT"), "/platform/common/nlclient/assets/schedule-glyph.png")),
+    ),
     (
         "nestlabs/share/images/G_unfr0zen_zigbee_80px.png",
         include_bytes!(concat!(env!("UNFR0ZEN_ROOT"), "/platform/common/nlclient/assets/zigbee-glyph.png")),
@@ -45,6 +56,44 @@ pub const SECTION_GLYPHS: [(&str, &[u8]); 4] = [
         include_bytes!(concat!(env!("UNFR0ZEN_ROOT"), "/platform/common/nlclient/assets/doom-glyph.png")),
     ),
 ];
+
+/// The gen E's menu glyphs, the entry's and every section's: 52 px and
+/// opaque, as its own menu draws them.
+pub const GEN_E_GLYPHS: [(&str, &[u8]); 6] = [
+    (
+        "nestlabs/share/images/G_unfr0zen_glyph_52px.png",
+        include_bytes!(concat!(env!("UNFR0ZEN_ROOT"), "/platform/common/nlclient/assets/gen-e/unfr0zen-glyph.png")),
+    ),
+    (
+        "nestlabs/share/images/G_unfr0zen_schedule_52px.png",
+        include_bytes!(concat!(env!("UNFR0ZEN_ROOT"), "/platform/common/nlclient/assets/gen-e/schedule-glyph.png")),
+    ),
+    (
+        "nestlabs/share/images/G_unfr0zen_zigbee_52px.png",
+        include_bytes!(concat!(env!("UNFR0ZEN_ROOT"), "/platform/common/nlclient/assets/gen-e/zigbee-glyph.png")),
+    ),
+    (
+        "nestlabs/share/images/G_unfr0zen_matter_52px.png",
+        include_bytes!(concat!(env!("UNFR0ZEN_ROOT"), "/platform/common/nlclient/assets/gen-e/matter-glyph.png")),
+    ),
+    (
+        "nestlabs/share/images/G_unfr0zen_themes_52px.png",
+        include_bytes!(concat!(env!("UNFR0ZEN_ROOT"), "/platform/common/nlclient/assets/gen-e/themes-glyph.png")),
+    ),
+    (
+        "nestlabs/share/images/G_unfr0zen_doom_52px.png",
+        include_bytes!(concat!(env!("UNFR0ZEN_ROOT"), "/platform/common/nlclient/assets/gen-e/doom-glyph.png")),
+    ),
+];
+
+/// The menu glyphs a device's settings menu draws: the entry's, then every section's.
+pub fn glyphs(target: crate::Device) -> Vec<(&'static str, &'static [u8])> {
+    if target == crate::Device::Onyx {
+        GEN_E_GLYPHS.to_vec()
+    } else {
+        std::iter::once((GLYPH, GLYPH_BYTES)).chain(SECTION_GLYPHS).collect()
+    }
+}
 
 pub struct Edit {
     pub offset: usize,

@@ -29,6 +29,18 @@ static inline int custom_same(const char *a, const char *b) {
     }
     return *a == *b;
 }
+/* The entries SCHEDULE MODE follows: the menu's leading Temperature sentinel
+ * and the optional sections' hosts. */
+static inline int custom_menu_lead(const char *name) {
+    return custom_same(name, "temperature") || custom_same(name, "account") || custom_same(name, "update") ||
+           custom_same(name, "proinfoscreen");
+}
+/* SCHEDULE MODE goes before `name` when the entry listed just before it is a
+ * lead one (`after_lead`) and `name` is not: after the optional sections,
+ * before Doom or the first stock entry the unit lists, whichever it is. */
+static inline int custom_schedule_insert_before(const char *name, int after_lead) {
+    return after_lead && !custom_menu_lead(name);
+}
 static inline enum custom_page custom_root(const char *name) {
     return custom_same(name, "account")         ? CUSTOM_ZIGBEE
            : custom_same(name, "update")        ? CUSTOM_MATTER
@@ -76,14 +88,18 @@ struct custom_flow {
 
 /* Insert before the current entry in the legacy menu's bounded arrays.
  * Its original name is present, but its screen pointer is not stored yet.
- * Reserve the trailing Reset and Temperature entries in the 32 name slots. */
+ * The builder bounds the entire menu to fit its ABI's name slots. */
 static inline int custom_insert_legacy(const char **names, void **screens, unsigned int *name_count,
                                        unsigned int *screen_count, unsigned int *next, void *screen) {
     unsigned int n = *name_count, s = *screen_count;
     if (!n || n > 29 || s != n + 1 || *next != s + 1)
         return 0;
     names[n] = names[n - 1];
+#ifdef CUSTOM_LEGACY_ABI
+    names[n - 1] = "update";
+#else
     names[n - 1] = "appsetup";
+#endif
     screens[s] = screen;
     ++*name_count;
     ++*screen_count;
@@ -226,13 +242,13 @@ static int custom_choose(struct custom_flow *flow, int choice, int (*request)(in
         if (choice == 0)
             return CHOOSE_EXIT;
     } else if (flow->page == CUSTOM_SCHEDULE_HOME) {
-        if (choice == 0)
+        if (choice == 3)
             return CHOOSE_EXIT;
-        if (choice == 1)
+        if (choice == 0)
             flow->page = CUSTOM_SCHEDULE;
-        else if (choice == 2)
+        else if (choice == 1)
             flow->page = CUSTOM_HOLD;
-        else if (choice == 3) {
+        else if (choice == 2) {
             flow->page = CUSTOM_HOLD_DURATION;
             flow->hold_fraction = 0;
         }

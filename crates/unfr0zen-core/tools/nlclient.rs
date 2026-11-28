@@ -11,6 +11,14 @@ fn main() {
         std::process::exit(1);
     }
 }
+fn sections(source: &[u8]) -> &'static [unfr0zen_core::nlclient::menu::Section] {
+    use unfr0zen_core::nlclient::{legacy_abi, menu::Section};
+    if legacy_abi(source) {
+        &Section::LEGACY
+    } else {
+        &Section::ALL
+    }
+}
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     // Host-only real-image audit; never writes an executable or journal to disk.
@@ -82,7 +90,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if args.len() == 4 && args[0] == "--golden" {
         let source = std::fs::read(&args[1])?;
         let object = std::fs::read(&args[2])?;
-        let found = builder::build(&source, &object, &unfr0zen_core::nlclient::menu::Section::ALL)?;
+        let found = builder::build(&source, &object, sections(&source))?;
         let manifest = &found.manifest;
         let offset = manifest["payload_offset"].as_u64().unwrap() as usize;
         let size = manifest["payload_size"].as_u64().unwrap() as usize;
@@ -113,7 +121,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "toolchain": args[3].to_string_lossy(),
         });
         let path = PathBuf::from(env!("UNFR0ZEN_ROOT"))
-            .join("platform/common/nlclient/tests/golden")
+            .join(if unfr0zen_core::nlclient::legacy_abi(&source) {
+                "platform/common/nlclient/tests/legacy"
+            } else {
+                "platform/common/nlclient/tests/golden"
+            })
             .join(format!("{}.json", unfr0zen_core::shell::sha256_hex(&source)));
         std::fs::write(&path, serde_json::to_vec_pretty(&golden)?)?;
         println!("{}", path.display());
@@ -142,7 +154,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         &[]
     } else {
-        &unfr0zen_core::nlclient::menu::Section::ALL
+        sections(&source)
     };
     let found = builder::build(&source, &object, sections)?;
     if minimal {

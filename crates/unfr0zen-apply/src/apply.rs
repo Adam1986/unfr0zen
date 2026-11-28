@@ -6,7 +6,7 @@ use std::process::Command;
 
 use serde_json::json;
 use unfr0zen_core::bundle::{self, Bundle, Settings};
-use unfr0zen_core::diamond3::scratch;
+use unfr0zen_core::common::scratch;
 use unfr0zen_core::local::LocalVolume;
 use unfr0zen_core::{nestlocal, nlclient, setup, Device, Error, Result};
 
@@ -99,6 +99,7 @@ fn failure(message: impl Into<String>) -> Error {
 fn device(name: &str) -> Result<Device> {
     match name {
         "diamond3" => Ok(Device::Diamond3),
+        "onyx" => Ok(Device::Onyx),
         "j49" => Ok(Device::J49),
         "diamond" => Ok(Device::Diamond),
         other => Err(failure(format!("the bundle is for a {other}, which unfr0zen-apply does not set up"))),
@@ -314,8 +315,10 @@ fn run(
         .remove(bundle::NESTLOCAL)
         .map(|(_, data)| data)
         .ok_or_else(|| failure(format!("bundle: no {}", bundle::NESTLOCAL)))?;
-    let screen_name = if options.opentherm_supply_limits.is_some() { bundle::MANAGED_SCREEN } else { bundle::SCREEN };
-    let screen = bundle.file(screen_name)?.to_vec();
+    let managed = options.opentherm_supply_limits.is_some();
+    let screen_name = if managed { bundle::MANAGED_SCREEN } else { bundle::SCREEN };
+    let screen = bundle.take(screen_name).ok_or_else(|| failure(format!("bundle: no {screen_name}")))?;
+    let screen_legacy = bundle.take(bundle::SCREEN_LEGACY);
     // The rest is in options now: the 64 MB OMAP units cannot hold a second copy.
     let post_setup = bundle.file(bundle::POST_SETUP)?.to_vec();
     drop(bundle);
@@ -323,7 +326,13 @@ fn run(
     let build_screen = |source: &[u8], sections: &[nlclient::menu::Section]| -> Result<Vec<u8>> {
         log::info!("Discovering nlclient ABI and linking unfr0zen's settings screens");
         let stock = out.join("nlclient.stock");
-        match nlclient::builder::build(source, &screen, sections) {
+        let object = if nlclient::legacy_abi(source) {
+            if managed { return Err(failure("managed OpenTherm requires reviewed non-legacy stock firmware")); }
+            screen_legacy.as_deref().ok_or_else(|| failure(format!("bundle: no {}", bundle::SCREEN_LEGACY)))?
+        } else {
+            &screen
+        };
+        match nlclient::builder::build(source, object, sections) {
             Ok(built) => {
                 if built.manifest["reviewed"] == false || (themes && !nlclient::theme::supported(source)) {
                     fs::write(&stock, source)?;
