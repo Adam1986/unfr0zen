@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/opentherm-supply-temperature
+      - feature/opentherm-v060
   workflow_dispatch:
 
 permissions:

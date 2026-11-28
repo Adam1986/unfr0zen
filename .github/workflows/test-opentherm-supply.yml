@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/opentherm-supply-temperature
+      - feature/opentherm-v060
       - feature/opentherm-supply-control
       - fix/opentherm-control-availability
       - fix/opentherm-queue-failure-diagnostics
