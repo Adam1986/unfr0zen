@@ -1285,7 +1285,8 @@ impl Bridge {
                     // Do not queue HA commands while the thermostat is offline.
                     "qos" => 0,
                 });
-                add("number", key, "Pro Setup Maximum Supply Temperature Control", c);
+                c.insert("entity_category".into(), "config".into());
+                add("number", key, "Maximum Supply Temperature Control", c);
                 add("sensor", "opentherm_supply_write_status", "Supply Temperature Command Status", fields! {
                     "value_template" => tmpl("opentherm_supply_write_status"),
                     "entity_category" => "diagnostic",
@@ -1324,10 +1325,6 @@ impl Bridge {
             for (key, name, class) in crate::opentherm::FLAGS {
                 let mut c = available(key);
                 c.extend(fields! {"value_template" => on_off(key), "device_class" => class});
-                if key == "opentherm_ch_active" {
-                    c.insert("entity_category".into(), "diagnostic".into());
-                    c.insert("enabled_by_default".into(), false.into());
-                }
                 add("binary_sensor", key, name, c);
             }
             for (key, name) in crate::opentherm::CODES {
@@ -2063,7 +2060,9 @@ pub mod tests {
         let flow_config: Value = serde_json::from_str(&configs[flow]).unwrap();
         assert_eq!(flow_config["device"], config["device"]);
         let ch: Value = serde_json::from_str(&configs["homeassistant/binary_sensor/nestlocal_s/opentherm_ch_active/config"]).unwrap();
-        assert_eq!(ch["enabled_by_default"], json!(false));
+        assert!(ch.get("enabled_by_default").is_none());
+        assert!(ch.get("entity_category").is_none());
+        assert_eq!(ch["unique_id"], json!("nestlocal_s_opentherm_ch_active"));
         for (key, name) in [("opentherm_diagnostics_timestamp", "Boiler Diagnostics Last Measured"),
             ("opentherm_control_timestamp", "Requested Supply Temperature Last Calculated")] {
             let topic = format!("homeassistant/sensor/nestlocal_s/{key}/config");
@@ -2077,7 +2076,9 @@ pub mod tests {
         let config: Value = serde_json::from_str(&configs[max]).unwrap();
         assert!(config.get("command_topic").is_none());
         assert_eq!(config["device"]["identifiers"], json!(["nestlocal_s_opentherm"]));
-        assert_eq!(config["name"], json!("Pro Setup Maximum Supply Temperature"));
+        assert_eq!(config["name"], json!("Maximum Supply Temperature"));
+        assert!(config.get("entity_category").is_none());
+        assert_eq!(config["unique_id"], json!("nestlocal_s_opentherm_max_supply_temperature"));
         assert_eq!(b.shown(&dev, &sh)["opentherm_source_on"], Value::Null);
         let dev = obj(json!({"heat_link_heat_type": "onoff"}));
         b.announce(&dev, &sh);

@@ -20,7 +20,7 @@ const MAX_AGE: i64 = 10 * 60;
 const FUTURE_TOLERANCE: i64 = 30;
 
 pub const NUMBERS: [(&str, &str, &str, &str); 7] = [
-    ("opentherm_max_supply_temperature", "Pro Setup Maximum Supply Temperature", "°C", "temperature"),
+    ("opentherm_max_supply_temperature", "Maximum Supply Temperature", "°C", "temperature"),
     ("opentherm_requested_flow_temperature", "Requested Supply Temperature", "°C", "temperature"),
     ("opentherm_flow_temperature", "Boiler Flow Temperature", "°C", "temperature"),
     ("opentherm_return_temperature", "Boiler Return Temperature", "°C", "temperature"),
