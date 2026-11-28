@@ -1265,13 +1265,12 @@ impl Bridge {
                     {"topic": st.clone(), "value_template": format!("{{{{ 'online' if value_json.{key} is defined and value_json.{key} is not none else 'offline' }}}}")}
                 ]),
             };
+            // Advertise optional measurements only after observing numeric
+            // evidence, including legitimate zero values. Availability still
+            // reflects the current sample, not the persisted capability.
             for (key, name, unit, class) in crate::opentherm::NUMBERS {
-                let mut c = available(key);
-                if matches!(key, "opentherm_return_temperature" | "opentherm_water_pressure") {
-                    // Optional boiler telemetry: can be enabled in HA if supported.
-                    c.insert("enabled_by_default".into(), false.into());
-                }
-                sensor(&mut add, key, name, unit, class, c);
+                if !self.opentherm.measurement_supported(key) { continue; }
+                sensor(&mut add, key, name, unit, class, available(key));
             }
             if let Some(control) = self.supply_control.get().filter(|p| p.discovered()) {
                 let key = crate::opentherm_supply::CONTROL;
@@ -1328,11 +1327,13 @@ impl Bridge {
                 sensor(&mut add, key, name, "°C", "temperature", c);
             }
             for (key, name, class) in crate::opentherm::FLAGS {
+                if key == "opentherm_dhw_active" && !dhw_capable { continue; }
                 let mut c = available(key);
                 c.extend(fields! {"value_template" => on_off(key), "device_class" => class});
                 add("binary_sensor", key, name, c);
             }
             for (key, name) in crate::opentherm::CODES {
+                if !self.opentherm.measurement_supported(key) { continue; }
                 let mut c = available(key);
                 c.extend(fields! {"value_template" => tmpl(key), "entity_category" => "diagnostic"});
                 if key == "opentherm_diagnostic_code" {
@@ -1386,6 +1387,27 @@ impl Bridge {
             for component in ["select", "switch"] {
                 self.publish(&format!("{}/{component}/{id}/hot_water_boost/config", self.discovery), true, b"");
             }
+        }
+        // Earlier OpenTherm versions unconditionally announced optional
+        // measurements. Clear only their exact retained discovery topics
+        // after scanning the log and loading any previously learned support.
+        // Keep the optional graph entities already chosen by existing users.
+        if connected && self.opentherm_enabled(dev) && self.opentherm.discovery_ready()
+            && (old.is_empty() || !self.opentherm.cleanup_done()) {
+            let mut queued = true;
+            for (component, key) in [
+                ("sensor", "opentherm_return_temperature"),
+                ("sensor", "opentherm_water_pressure"),
+                ("sensor", "opentherm_diagnostic_code"),
+                ("sensor", "opentherm_dhw_temperature"),
+                ("binary_sensor", "opentherm_dhw_active"),
+            ] {
+                let topic = format!("{}/{component}/{id}/{key}/config", self.discovery);
+                if !configs.contains_key(&topic) {
+                    queued &= self.mqtt.get().is_some_and(|c| c.publish(&topic, b"", 1, true));
+                }
+            }
+            if queued { self.opentherm.mark_cleanup_done(); }
         }
         for topic in old.keys().filter(|t| !configs.contains_key(*t)) {
             self.publish(topic, true, b"");
@@ -2092,6 +2114,59 @@ pub mod tests {
     }
 
     #[test]
+    fn opentherm_optional_discovery_follows_evidence_and_preserves_ids() {
+        let b = test_bridge();
+        let dev = obj(json!({"heat_link_heat_type": "opentherm"}));
+        let sh = obj(json!({"can_heat": true}));
+        let optional = [
+            ("sensor", "opentherm_return_temperature"),
+            ("sensor", "opentherm_water_pressure"),
+            ("sensor", "opentherm_diagnostic_code"),
+            ("sensor", "opentherm_dhw_temperature"),
+            ("binary_sensor", "opentherm_dhw_active"),
+        ];
+        b.announce(&dev, &sh);
+        let configs = b.announced.lock().unwrap().clone().unwrap();
+        for (component, key) in optional {
+            assert!(!configs.contains_key(&format!("homeassistant/{component}/nestlocal_s/{key}/config")));
+        }
+        let observed = obj(json!({
+            "opentherm_return_temperature": 40.5,
+            "opentherm_water_pressure": 0,
+            "opentherm_diagnostic_code": 0,
+            "opentherm_dhw_temperature": 45,
+            "opentherm_dhw_active": true,
+            "opentherm_ch_active": true
+        }));
+        b.opentherm.learn_capabilities(crate::opentherm::capability_bits(&observed));
+        b.announce(&dev, &sh);
+        let configs = b.announced.lock().unwrap().clone().unwrap();
+        for (component, key) in optional {
+            let topic = format!("homeassistant/{component}/nestlocal_s/{key}/config");
+            let c: Value = serde_json::from_str(&configs[&topic]).unwrap();
+            assert_eq!(c["unique_id"], json!(format!("nestlocal_s_{key}")));
+            assert_eq!(c["availability_mode"], json!("all"));
+            assert!(c["availability"][1]["value_template"].as_str().unwrap().contains("is not none"));
+            if key == "opentherm_diagnostic_code" {
+                assert_eq!(c["entity_category"], json!("diagnostic"));
+                assert_eq!(c["enabled_by_default"], json!(false));
+            } else {
+                assert!(c.get("entity_category").is_none());
+                assert!(c.get("enabled_by_default").is_none());
+            }
+        }
+        let combined = "homeassistant/sensor/nestlocal_s/opentherm_combined_flow_temperature/config";
+        let c: Value = serde_json::from_str(&configs[combined]).unwrap();
+        assert_eq!(c["name"], json!("Boiler Flow Temperature (CH + DHW)"));
+        assert_eq!(c["enabled_by_default"], json!(false));
+        // Missing data must not remove discovered capabilities.
+        b.opentherm.learn_capabilities(crate::opentherm::capability_bits(&Fields::new()));
+        b.announce(&dev, &sh);
+        assert_eq!(*b.announced.lock().unwrap(), Some(configs));
+        assert_eq!(b.shown(&dev, &sh)["opentherm_water_pressure"], Value::Null);
+    }
+
+    #[test]
     fn opentherm_register_discovery_is_optional_and_diagnostic() {
         let b = test_bridge();
         let dev = obj(json!({"heat_link_heat_type":"opentherm"}));
@@ -2133,8 +2208,8 @@ pub mod tests {
         assert_eq!(graph_config["enabled_by_default"], json!(false));
         assert_eq!(graph_config["device"]["identifiers"], json!(["nestlocal_s_opentherm"]));
         assert!(!configs.contains_key("homeassistant/sensor/nestlocal_s/opentherm_combined_flow_temperature/config"));
-        let pressure: Value = serde_json::from_str(&configs[optional]).unwrap();
-        assert_eq!(pressure["enabled_by_default"], json!(false));
+        assert!(!configs.contains_key(optional));
+        assert_eq!(graph_config["name"], json!("Boiler Flow Temperature (DHW)"));
         assert_eq!(b.shown(&dev, &sh)["hot_water_temperature"], json!(52));
         assert!(b.fields("hot_water_temperature", "51").is_err());
         b.store.merge("device.S", &dev, 0, 0, true);
