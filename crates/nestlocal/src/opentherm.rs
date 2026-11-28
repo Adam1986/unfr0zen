@@ -495,7 +495,7 @@ pub fn watch(state: Arc<Watch>, path: PathBuf, settings: PathBuf, changed: impl 
                     match save_capabilities(cache, bits) {
                         Ok(()) => saved_caps = Some(bits),
                         Err(e) => {
-                            logf!("opentherm capabilities: save failed: {e}");
+                            crate::logf!("opentherm capabilities: save failed: {e}");
                             persist_retry = std::time::Instant::now() + Duration::from_secs(60);
                         }
                     }
