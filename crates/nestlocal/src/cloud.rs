@@ -192,7 +192,8 @@ fn int(v: Option<&Value>) -> i64 {
 
 // Temporary, local-only diagnostic capture. An operator explicitly creates
 // this private directory to enable it, and removes/renames it to disable it.
-const HEATLINK_CAPTURE_DIR: &str = "/media/scratch/opentherm-capture";
+// Stock cleanup_scratch removes non-hidden top-level scratch entries on boot.
+const HEATLINK_CAPTURE_DIR: &str = "/media/scratch/.unfr0zen/opentherm-capture";
 const MAX_HEATLINK_CAPTURE_BYTES: usize = 1024 * 1024;
 const MAX_HEATLINK_CAPTURES: usize = 8;
 const MAX_REGISTER_CAPTURES: usize = 16;

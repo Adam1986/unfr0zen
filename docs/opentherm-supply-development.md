@@ -206,3 +206,8 @@ These are implementation changes on the feature branch only. The installer,
 full desktop/CLI build, full bundle round-trip and cold-boot path still need
 CI/build validation before this can be called release-ready. No code from
 this branch has been installed on the thermostat.
+
+
+## Optional diagnostic storage
+
+On Diamond3, stock `cleanup_scratch` removes non-hidden top-level scratch entries on reboot. Keep opt-in OpenTherm upload captures in `/media/scratch/.unfr0zen/opentherm-capture` (create with mode 0700 to enable). Existing captures from the old top-level directory may be moved there manually before reboot. The separately opt-in cached register capture uses `/media/scratch/.unfr0zen/opentherm-registers`; its existing permission, marker and executable-hash checks remain required. Neither capture is enabled automatically. The bounded upload quota is unchanged; archive and remove collected files when finished.

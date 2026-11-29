@@ -13,7 +13,8 @@ use crate::json::{num, Fields};
 use crate::opentherm::Watch;
 use crate::logf;
 
-const DIR: &str = "/media/scratch/opentherm-registers";
+// Stock cleanup_scratch removes non-hidden top-level scratch entries on boot.
+const DIR: &str = "/media/scratch/.unfr0zen/opentherm-registers";
 const EXE: &str = "/nestlabs/sbin/nlclient";
 // Same reviewed stock 6.4-8 build, with the v0.5.4 and v0.5.5 patches.
 const HASHES: [&str; 2] = [
