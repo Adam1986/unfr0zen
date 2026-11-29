@@ -291,16 +291,55 @@ fn fresh(t: i64, now: i64) -> bool {
     (-FUTURE_TOLERANCE..=MAX_AGE).contains(&now.saturating_sub(t))
 }
 
+// Some stock 6.4-8 records omit one delimiter. Repair only the two
+// observed shapes, at their documented positions, with the entire
+// reconstructed record checked against the expected field types.
+fn diagnostic_fields(mut f: Vec<&str>) -> Option<Vec<&str>> {
+    if f.len() == 23 { return Some(f); }
+    if f.len() != 22 { return None; }
+    let flow = f[16].strip_prefix('-')?;
+    let (whole, frac) = flow.split_once('.')?;
+    if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit())
+        || frac.len() != 6 || !frac.bytes().all(|b| b.is_ascii_digit())
+        || !(0.0..=100.0).contains(&flow.parse::<f64>().ok()?) { return None; }
+    f[16] = "-";
+    f.insert(17, flow);
+    let int = |v: &str| v == "-" || v.parse::<u32>().is_ok();
+    let dec = |v: &str| v == "-" || v.parse::<f64>().is_ok_and(f64::is_finite);
+    if f[0].parse::<i64>().is_err()
+        || !f[1..14].iter().all(|v| matches!(*v, "0" | "1" | "-"))
+        || !int(f[14]) || !f[15..21].iter().all(|v| dec(v))
+        || !int(f[21]) || !int(f[22]) { return None; }
+    Some(f)
+}
+
+fn control_fields(mut f: Vec<&str>) -> Option<Vec<&str>> {
+    if f.len() == 19 { return Some(f); }
+    if f.len() != 18 || f[7] != "0.000false" { return None; }
+    f[7] = "0.000";
+    f.insert(8, "false");
+    let dec = |v: &str| v.parse::<f64>().is_ok_and(f64::is_finite);
+    let boolean = |v: &str| matches!(v, "true" | "false");
+    let int = |v: &str| v.parse::<i64>().is_ok();
+    if !f[..8].iter().all(|v| dec(v))
+        || !f[8..11].iter().all(|v| boolean(v))
+        || !f[11..13].iter().all(|v| int(v))
+        || !f[13..15].iter().all(|v| boolean(v))
+        || !f[15..17].iter().all(|v| int(v))
+        || !f[17].starts_with('"') || !f[17].ends_with('"')
+        || !dec(f[18]) { return None; }
+    Some(f)
+}
+
 fn parse(line: &str) -> Option<(bool, Sample)> {
     let mut words = line.split_whitespace();
     let logged = words.next()?;
     let event = words.next()?;
     match event {
         "RemoteModulatingBoilerDiag" => {
-            let f: Vec<_> = words.collect();
-            // The 6.4-8 schema has 23 fields, including Timestamp. Do not
-            // silently shift positions if a different firmware adds fields.
-            if f.len() != 23 { return None; }
+            // Do not silently shift positions if another firmware adds
+            // fields, or accept arbitrary truncated records.
+            let f = diagnostic_fields(words.collect())?;
             let t = f[0].parse::<i64>().ok()?;
             let mut values = Fields::new();
             for (key, i) in [("opentherm_fault", 1), ("opentherm_ch_active", 2),
@@ -318,8 +357,7 @@ fn parse(line: &str) -> Option<(bool, Sample)> {
             Some((true, Sample { timestamp: t, values }))
         }
         "RethinkStateResults" => {
-            let f: Vec<_> = words.collect();
-            if f.len() != 19 { return None; }
+            let f = control_fields(words.collect())?;
             let t = chrono::NaiveDateTime::parse_from_str(logged, "%Y-%m-%dT%H:%M:%S").ok()?.and_utc().timestamp();
             let mut values = Fields::new();
             values.insert("opentherm_requested_flow_temperature".into(), decimal(f[6]));
@@ -747,6 +785,44 @@ mod tests {
         }
         let stat = format!("123 (nlclient) S {} 12345", vec!["0";18].join(" "));
         assert_eq!(process_start(&stat, 1000, 100), Some(1124));
+    }
+
+    #[test]
+    fn opentherm_observed_missing_delimiters_preserve_measurements() {
+        let cases = [
+            ("1795979864", "0", "47.199997", "40.300003", 47.2, 40.3),
+            ("1795979923", "0", "48.500000", "40.300003", 48.5, 40.3),
+            ("1795979981", "0", "49.300003", "39.899994", 49.3, 39.9),
+            ("1795980076", "1", "68.199997", "47.199997", 68.2, 47.2),
+            ("1795980134", "0", "63.899994", "58.500000", 63.9, 58.5),
+        ];
+        for (ts, dhw, flow, hot, flow_expected, hot_expected) in cases {
+            let raw = format!("2026-11-29T19:22:14 RemoteModulatingBoilerDiag {ts} 0 0 {dhw} 0 0 0 0 0 0 0 0 0 0 0 0.000000 -{flow} {hot} - - - 0");
+            let (diag, sample) = parse(&raw).unwrap();
+            assert!(diag);
+            assert_eq!(sample.timestamp, ts.parse::<i64>().unwrap());
+            assert_eq!(sample.values["opentherm_water_pressure"], Value::Null);
+            assert_eq!(sample.values["opentherm_flow_temperature"], json!(flow_expected));
+            assert_eq!(sample.values["opentherm_dhw_temperature"], json!(hot_expected));
+            assert_eq!(sample.values["opentherm_dhw_active"], json!(dhw == "1"));
+            assert_eq!(sample.values[GRAPH_NUMBERS[if dhw == "1" {1} else {2}].0], json!(flow_expected));
+            assert_eq!(capability_bits(&sample.values) & PRESSURE, 0);
+            let normal = raw.replace(&format!("-{flow}"), &format!("- {flow}"));
+            assert_eq!(parse(&normal), Some((true, sample)));
+        }
+        let control = "2026-11-29T17:24:26 RethinkStateResults 21.000 20.720 21.280 24.000 1000.000 -1.000 46.111 0.000false false false 0 0 true true 0 3 \"CARBON\" 20.910";
+        let (diag, sample) = parse(control).unwrap();
+        assert!(!diag);
+        assert_eq!(sample.values["opentherm_requested_flow_temperature"], json!(46.11));
+        assert_eq!(parse(&control.replace("0.000false", "0.000 false")), Some((false, sample)));
+        assert!(parse(&control.replace("0.000false", "0.000garbage")).is_none());
+        assert!(parse(&control.replace("true true", "true rubbish")).is_none());
+        let merged = DIAG.replace("- 50.500000", "-50.500000");
+        assert!(parse(&merged).is_some());
+        assert!(parse(&merged.replace("-50.500000", "-150.500000")).is_none());
+        assert!(parse(&merged.replace("-50.500000", "-50.5")).is_none());
+        assert!(parse(&merged.replace("50.500000 - - - 0", "50.500000 - - - invalid")).is_none());
+        assert!(parse(merged.rsplit_once(' ').unwrap().0).is_none());
     }
 
     #[test]
