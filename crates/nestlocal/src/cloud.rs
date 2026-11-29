@@ -206,11 +206,19 @@ fn register_log_line(line: &str, kind: &str) -> bool {
         return line.split_whitespace().nth(1).is_some_and(|event| matches!(
             event.trim_start_matches('%'),
             "RemoteModulatingBoilerOpenThermLogs" | "RemoteModulatingBoilerInfo" |
-            "RemoteModulatingBoilerCounters"
+            "RemoteModulatingBoilerCounters" | "RemoteModulatingBoilerDiag" |
+            "RethinkStateResults"
         ));
     }
     line.contains("heatlink controller: OT reg ") ||
-        line.contains("heatlink controller: OT Protocol Data:")
+        line.contains("heatlink controller: OT Protocol Data:") ||
+        line.contains("heatlink controller: Failed to get boiler diags") ||
+        line.contains("heatlink controller: Bad boiler status") ||
+        line.contains("nlweaveheatlinkmaster: View request timed out for txn") ||
+        line.contains("nlweaveheatlinkmaster: HL does not support View Boiler Diag") ||
+        line.contains("nlweaveheatlinkmaster: Sending boiler diag to backplate thread") ||
+        line.contains("nlweaveheatlinkmaster: Ignoring modulating boiler event=") ||
+        line.contains("nlweaveheatlinkmaster: Unexpected modulating boiler event=")
 }
 
 /// Decode only bounded gzip or plain-text uploads, retaining matching lines
@@ -247,9 +255,26 @@ fn select_register_lines(kind: &str, body: &[u8]) -> io::Result<Vec<u8>> {
 fn capture_register_upload(dir: &Path, headers: &HeaderMap, kind: &str, body: &[u8]) -> io::Result<()> {
     let kind = if kind.eq_ignore_ascii_case("clientevent") { "clientevent" } else { "clientdebug" };
     let selected = select_register_lines(kind, body)?;
-    if selected.is_empty() { return Ok(()); }
     let sequence = headers.get("x-nl-log-file-sequence-number")
         .and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+    // Report every selected upload, including those without relevant events.
+    // Counts alone are enough to distinguish an absent event from a missed
+    // file rotation. Never log an arbitrary upload payload or HTTP headers.
+    let mut diag = 0;
+    let mut rethink = 0;
+    let mut matched = 0;
+    for line in selected.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
+        matched += 1;
+        if kind == "clientevent" {
+            match std::str::from_utf8(line).ok().and_then(|s| s.split_whitespace().nth(1)) {
+                Some("RemoteModulatingBoilerDiag") => diag += 1,
+                Some("RethinkStateResults") => rethink += 1,
+                _ => {}
+            }
+        }
+    }
+    logf!("heatlink capture: upload kind={kind} sequence={sequence:?} bytes={} matched={matched} boiler_diag={diag} rethink={rethink}", body.len());
+    if selected.is_empty() { return Ok(()); }
     let name = match sequence {
         Some(n) => format!("register-{kind}-{n}.txt"),
         None => format!("register-{kind}-time-{}.txt", now_ms()),
@@ -716,6 +741,25 @@ mod tests {
         assert!(select_register_lines("clientevent", &encoder.finish().unwrap()).unwrap().is_empty());
         assert!(select_register_lines("clientevent", b"\x1f\x8b\x00").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn opentherm_upload_capture_includes_live_diag_and_rethink_events() {
+        let events = b"2026-11-29T17:24:00 CurrentState private-data\n2026-11-29T17:24:01 %RemoteModulatingBoilerDiag schema\n2026-11-29T17:24:02 RemoteModulatingBoilerDiag 1795973042 0 1 0 1 0 0 0 0 0 0 0 0 0 0 25.000000 - 46.000000 45.000000 - - - 0\n2026-11-29T17:24:03 RethinkStateResults 21.000 20.720 21.280 21.000 1000.000 -1.000 46.111 0.000false false false 0 0 true true 0 46 \"CARBON\" 20.850\n";
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(events).unwrap();
+        let selected = select_register_lines("clientevent", &encoder.finish().unwrap()).unwrap();
+        let selected = std::str::from_utf8(&selected).unwrap();
+        assert_eq!(selected.lines().count(), 3);
+        assert!(selected.contains("RemoteModulatingBoilerDiag 1795973042"));
+        assert!(selected.contains("0.000false"));
+        assert!(!selected.contains("private-data"));
+        let debug = b"other private-data\nheatlink controller: Failed to get boiler diags\nnlweaveheatlinkmaster: Ignoring modulating boiler event=1 as mActiveTxn=2 is in progress\n";
+        let selected = select_register_lines("clientdebug", debug).unwrap();
+        let selected = std::str::from_utf8(&selected).unwrap();
+        assert_eq!(selected.lines().count(), 2);
+        assert!(!selected.contains("private-data"));
+        assert!(selected.contains("Failed to get boiler diags"));
     }
 
     #[tokio::test]
