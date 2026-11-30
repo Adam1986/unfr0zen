@@ -1485,7 +1485,16 @@ const definition = {
     }
     await read(HOT_WATER_BOOST, "genAnalogOutput");
     if (has(device, THERMOSTAT, OPENTHERM)) {
-      for (let id = 0; id < OT_FIELDS.length; id++) await device.getEndpoint(THERMOSTAT).read(OPENTHERM, [id], {manufacturerCode:NEST_LABS});
+      // Older firmware/coordinators may advertise an unknown or incomplete
+      // manufacturer cluster. Its discovery must never block normal setup.
+      for (let id = 0; id < OT_FIELDS.length; id++) {
+        try {
+          await device.getEndpoint(THERMOSTAT).read(OPENTHERM, [id], { manufacturerCode: NEST_LABS });
+        } catch (error) {
+          logger.debug(`OpenTherm initial read: ${error}`, "zhc:nest");
+          break;
+        }
+      }
     }
     for (const id of Object.values(INPUTS)) {
       await read(id, "genAnalogInput");
