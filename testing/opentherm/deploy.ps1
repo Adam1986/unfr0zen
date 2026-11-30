@@ -1,0 +1,34 @@
+param(
+    [Parameter(Mandatory=$true)][string]$NestIP,
+    [switch]$Rollback
+)
+$ErrorActionPreference = 'Stop'
+if ($NestIP -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { throw 'IPv4 address required' }
+$operation = if ($Rollback) { 'rollback' } else { 'install' }
+$dir = $PSScriptRoot
+$binary = Join-Path $dir 'nestlocal-armv7'
+$expected = ((Get-Content (Join-Path $dir 'nestlocal-armv7.sha256') -TotalCount 1) -split '\s+')[0].ToLowerInvariant()
+if ($expected -notmatch '^[a-f0-9]{64}$') { throw 'Invalid checksum file' }
+if (!$Rollback -and (Get-FileHash $binary -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Local binary checksum mismatch' }
+Write-Host 'SSH to the Nest first and run: monit stop nlsleepd'
+if ((Read-Host "Type DEPLOY to $operation on $NestIP") -cne 'DEPLOY') { return }
+$remote = "operation=$operation; expected=$expected" + [char]10 + ([IO.File]::ReadAllText((Join-Path $dir 'remote-deploy.sh')).Replace([string][char]13,''))
+function Quote-Native([string]$s) {
+    '"' + [regex]::Replace([regex]::Replace($s, '(\\*)"', '$1$1\"'), '(\\+)$', '$1$1') + '"'
+}
+$info = New-Object Diagnostics.ProcessStartInfo
+$info.FileName = (Get-Command ssh.exe -ErrorAction Stop).Source
+$info.Arguments = "-T root@$NestIP " + (Quote-Native $remote)
+$info.UseShellExecute = $false
+$info.RedirectStandardInput = $true
+$p = [Diagnostics.Process]::Start($info)
+try {
+    if (!$Rollback) {
+        $stream = [IO.File]::OpenRead($binary)
+        try { $stream.CopyTo($p.StandardInput.BaseStream) } finally { $stream.Dispose() }
+    }
+} finally {
+    $p.StandardInput.Close()
+    $p.WaitForExit()
+}
+if ($p.ExitCode -ne 0) { throw "SSH deployment failed ($($p.ExitCode)); reconnect and check Monit/sleep" }

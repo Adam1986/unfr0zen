@@ -100,6 +100,16 @@ pub const WEATHER: u16 = 0xFC00;
 /// "06:00-08:00,17:00-20:00" ("" none; one past midnight ends the next
 /// day). Writing a day replaces its periods, as MQTT's set/hot_water_times.
 pub const HOT_WATER: u16 = 0xFC01;
+/// OpenTherm diagnostics; JSON scalar strings preserve null, bool, number and timestamp.
+pub const OPENTHERM: u16 = 0xFC02;
+const OT_KEYS: &[&str] = &[
+    "opentherm_requested_flow_temperature", "opentherm_flow_temperature", "opentherm_return_temperature",
+    "opentherm_dhw_temperature", "opentherm_modulation", "opentherm_water_pressure",
+    "opentherm_ch_active", "opentherm_dhw_active", "opentherm_source_on", "opentherm_fault",
+    "opentherm_oem_fault_code", "opentherm_diagnostic_code", "opentherm_diagnostics_timestamp", "opentherm_control_timestamp",
+    "opentherm_ch_flow_temperature", "opentherm_dhw_primary_flow_temperature", "opentherm_idle_flow_temperature", "opentherm_combined_flow_temperature",
+];
+const OT_ATTRIBUTES: &[u16] = &[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17];
 const HOT_WATER_ATTRIBUTES: &[u16] = &[0x0000, 0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006];
 const OUTDOOR_TEMPERATURE: u16 = 0x0000;
 const OUTDOOR_HUMIDITY: u16 = 0x0001;
@@ -145,6 +155,8 @@ const SCREEN_TIMEOUT_ENDPOINT: u8 = 40;
 const SCREEN_BRIGHTNESS_ENDPOINT: u8 = 42;
 const HOT_WATER_BOOST_ENDPOINT: u8 = 44;
 const HOLD_DURATION_ENDPOINT: u8 = 47;
+const RADIANT_DURATION_ENDPOINT: u8 = 49;
+const DHW_TARGET_ENDPOINT: u8 = 50;
 const STAGE_ENDPOINTS: u8 = 30;
 
 /// The switches, by endpoint: their bucket field and description.
@@ -164,6 +176,7 @@ const SWITCHES: &[(u8, &str, &str)] = &[
     (43, "screen_brightness_auto", "Screen brightness auto"),
     (45, "schedule_enabled", "Schedule enabled"),
     (46, "hold", "Hold"),
+    (48, "radiant_control_enabled", "True Radiant"),
 ];
 
 /// The states, by endpoint: their bucket field, description and, past the
@@ -316,6 +329,7 @@ impl Nest {
         if has("has_hot_water_control") {
             thermostat.push(HOT_WATER);
         }
+        if bridge.opentherm_enabled(&v.dev) { thermostat.push(OPENTHERM); }
         let mut endpoints = vec![
             Endpoint { id: THERMOSTAT_ENDPOINT, device: THERMOSTAT_DEVICE, clusters: thermostat },
             Endpoint { id: BACKPLATE_ENDPOINT, device: TEMPERATURE_SENSOR, clusters: vec![TEMPERATURE] },
@@ -357,8 +371,16 @@ impl Nest {
                 clusters: vec![ANALOG_OUTPUT],
             });
         }
+        if bridge::true_radiant_supported(&v.dev) && bridge::true_radiant_duration(&v.dev).is_some() {
+            endpoints.push(Endpoint { id: RADIANT_DURATION_ENDPOINT, device: LEVEL_CONTROLLABLE_OUTPUT, clusters: vec![ANALOG_OUTPUT] });
+        }
+        if bridge.opentherm_enabled(&v.dev) && crate::opentherm::dhw_temperature_supported(&v.dev) {
+            endpoints.push(Endpoint { id: DHW_TARGET_ENDPOINT, device: LEVEL_CONTROLLABLE_OUTPUT, clusters: vec![ANALOG_OUTPUT] });
+        }
         for &(id, key, _) in SWITCHES {
             let present = match key {
+                "preconditioning_enabled" => !bridge::true_radiant_supported(&v.dev) || has("can_cool"),
+                "radiant_control_enabled" => bridge::true_radiant_supported(&v.dev),
                 "away_temperature_low_enabled" => has("can_heat"),
                 "away_temperature_high_enabled" => has("can_cool"),
                 "target_humidity_enabled" => humidity_control,
@@ -430,6 +452,7 @@ impl Nest {
                     FAN | DISPLAY | HUMIDITY | TEMPERATURE => &[0x0000],
                     ANALOG_OUTPUT | ANALOG_INPUT | BINARY_INPUT | BINARY_OUTPUT => &[0x0055],
                     HOT_WATER => HOT_WATER_ATTRIBUTES,
+                    OPENTHERM => OT_ATTRIBUTES,
                     _ => continue,
                 };
                 out.push((e.id, cluster, attributes));
@@ -783,6 +806,8 @@ impl Nest {
         let dev = self.view().dev;
         let hour = |field: &str| number(dev.get(field)).map_or(0.0, |s| (s / 3600.0).floor());
         let (description, units, min, max, value) = match endpoint {
+            RADIANT_DURATION_ENDPOINT => ("True Radiant Max Duration", HOURS, 0.0, 5.0, bridge::true_radiant_duration(&dev)? as f64),
+            DHW_TARGET_ENDPOINT => ("DHW Target Temperature", 62, 40.0, 65.0, number(dev.get("hot_water_temperature"))?),
             HOLD_DURATION_ENDPOINT => {
                 ("Hold duration", MINUTES, 1.0, 1440.0, f64::from(self.bridge.schedule_status().hold_minutes))
             }
@@ -824,7 +849,7 @@ impl Nest {
             0x0041 => Value::F32(max),
             0x0045 => Value::F32(min),
             0x0051 => Value::Bool(false), // in service
-            0x006A if matches!(endpoint, HOLD_DURATION_ENDPOINT | HOT_WATER_BOOST_ENDPOINT) => Value::F32(1.0),
+            0x006A if matches!(endpoint, HOLD_DURATION_ENDPOINT | HOT_WATER_BOOST_ENDPOINT | RADIANT_DURATION_ENDPOINT | DHW_TARGET_ENDPOINT) => Value::F32(1.0),
             0x0055 => Value::F32(value as f32),
             0x006F => Value::Bitmap8(0), // status flags: all well
             0x0075 => Value::Enum16(units),
@@ -834,6 +859,10 @@ impl Nest {
 
     fn write_analog_output(&self, endpoint: u8, attribute: u16, value: Value) -> u8 {
         match (attribute, value) {
+            (0x0055, Value::F32(v)) if endpoint == RADIANT_DURATION_ENDPOINT || endpoint == DHW_TARGET_ENDPOINT => {
+                let name = if endpoint == RADIANT_DURATION_ENDPOINT { "true_radiant_max_duration" } else { "hot_water_temperature" };
+                if v.is_finite() && v.fract() == 0.0 { self.apply(name, &v.to_string()) } else { status::INVALID_VALUE }
+            }
             (0x0055, Value::F32(v)) if endpoint == HOLD_DURATION_ENDPOINT => {
                 if v.fract() == 0.0 && (1.0..=1440.0).contains(&v) {
                     self.apply("hold_duration", &(v as u16).to_string())
@@ -1040,7 +1069,7 @@ impl Clusters for Nest {
             THERMOSTAT => THERMOSTAT_ATTRIBUTES,
             FAN | DISPLAY => &[0x0000, 0x0001],
             TEMPERATURE | HUMIDITY => MEASUREMENT_ATTRIBUTES,
-            ANALOG_OUTPUT if matches!(endpoint, HOLD_DURATION_ENDPOINT | HOT_WATER_BOOST_ENDPOINT) => {
+            ANALOG_OUTPUT if matches!(endpoint, HOLD_DURATION_ENDPOINT | HOT_WATER_BOOST_ENDPOINT | RADIANT_DURATION_ENDPOINT | DHW_TARGET_ENDPOINT) => {
                 HOLD_DURATION_ATTRIBUTES
             }
             ANALOG_OUTPUT => ANALOG_OUTPUT_ATTRIBUTES,
@@ -1048,6 +1077,7 @@ impl Clusters for Nest {
             BINARY_INPUT | BINARY_OUTPUT => BINARY_ATTRIBUTES,
             WEATHER => WEATHER_ATTRIBUTES.as_slice(),
             HOT_WATER => HOT_WATER_ATTRIBUTES,
+                    OPENTHERM => OT_ATTRIBUTES,
             _ => return None,
         })
     }
@@ -1127,6 +1157,11 @@ impl Clusters for Nest {
                 })
             }),
             (WEATHER, a) => self.weather(a),
+            (OPENTHERM, a) => {
+                let key = OT_KEYS.get(a as usize)?;
+                let v = self.view();
+                Some(Value::Str(v.state.get(*key).unwrap_or(&Json::Null).to_string()))
+            }
             (HOT_WATER, day @ 0x0000..=0x0006) => {
                 let hw = self.bridge.hot_water_schedule().map(|o| o.value).unwrap_or_default();
                 Some(Value::Str(hotwater::text(&hotwater::day(&hw, usize::from(day)))))
@@ -1136,6 +1171,7 @@ impl Clusters for Nest {
     }
 
     fn write(&self, endpoint: u8, cluster: u16, attribute: u16, value: Value) -> u8 {
+        if cluster == OPENTHERM { return status::READ_ONLY; }
         match (cluster, attribute, value) {
             (THERMOSTAT, a, v) => self.write_thermostat(a, v),
             (FAN, 0x0000, Value::Enum8(mode)) => match mode {
@@ -1201,6 +1237,31 @@ mod tests {
         bridge.store.merge(&format!("device.{}", bridge.serial), &dev, 0, 0, true);
         bridge.store.merge(&format!("shared.{}", bridge.serial), &sh, 0, 0, true);
         Nest::new(bridge)
+    }
+
+    #[test]
+    fn opentherm_and_true_radiant_endpoints_are_capability_gated() {
+        let n = nest(fields! {
+            "heat_link_heat_type" => "opentherm", "radiant_control_enabled" => false,
+            "max_nighttime_preconditioning_seconds" => 7200,
+            "boiler_type" => "combi", "has_hot_water_temperature" => true, "hot_water_temperature" => 52
+        }, fields! {"can_heat" => true});
+        assert!(n.has(1, OPENTHERM));
+        assert!(!n.has(13, BINARY_OUTPUT));
+        assert!(n.has(48, BINARY_OUTPUT));
+        assert!(n.has(49, ANALOG_OUTPUT));
+        assert!(n.has(50, ANALOG_OUTPUT));
+        assert_eq!(n.read(49, ANALOG_OUTPUT, 0x0055), Some(Value::F32(2.0)));
+        assert_eq!(n.read(50, ANALOG_OUTPUT, 0x0055), Some(Value::F32(52.0)));
+        assert_eq!(n.read(1, OPENTHERM, 1), Some(Value::Str("null".into())));
+        assert_eq!(n.write(1, OPENTHERM, 1, Value::Str("55".into())), status::READ_ONLY);
+        assert_eq!(n.write(49, ANALOG_OUTPUT, 0x0055, Value::F32(2.5)), status::INVALID_VALUE);
+        assert_eq!(n.write(49, ANALOG_OUTPUT, 0x0055, Value::F32(6.0)), status::INVALID_VALUE);
+        assert_eq!(n.write(13, BINARY_OUTPUT, 0x0055, Value::Bool(true)), status::INVALID_VALUE);
+        let forced = nest(fields! {"heater_delivery" => "forced-air"}, fields! {"can_heat" => true});
+        assert!(forced.has(13, BINARY_OUTPUT));
+        assert!(!forced.has(48, BINARY_OUTPUT));
+        assert!(!forced.has(1, OPENTHERM));
     }
 
     #[test]

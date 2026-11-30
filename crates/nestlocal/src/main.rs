@@ -29,6 +29,7 @@ mod naming;
 mod network;
 mod nlsettings;
 mod occupancy;
+mod opentherm;
 mod package;
 mod power;
 mod schedule;
@@ -337,6 +338,7 @@ async fn run(config: flags::Config) {
         brightness::watch(bridge.brightness.clone());
         power::watch(bridge.power.clone());
         bridge.wake_for_boost();
+        bridge.watch_opentherm(config.settings.clone().into());
     }
     let mut broker_port = None;
     if let (false, Some(bridge)) = (config.mqtt.is_empty(), &bridge) {

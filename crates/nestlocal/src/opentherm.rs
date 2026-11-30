@@ -1,0 +1,569 @@
+//! Read-only OpenTherm telemetry from nlclient's event log and settings.
+//! The diagnostic timestamp is the time of measurement, not of log flush.
+
+use std::fs::File;
+use std::io::{BufRead, BufReader, Seek};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::os::unix::fs::OpenOptionsExt;
+use std::io::Write;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::json::{num, Fields};
+
+const POLL: Duration = Duration::from_secs(5);
+// Diagnostics arrive about once a minute but can be buffered for several
+// minutes. This is a freshness policy, not a guarantee of update frequency.
+const MAX_AGE: i64 = 10 * 60;
+const FUTURE_TOLERANCE: i64 = 30;
+
+// Discovery evidence, not live measurements. The file stores only capability
+// bits, never boiler values or command state. A missing sample cannot erase
+// previously observed support.
+const CAPABILITIES_PATH: &str = "/media/scratch/.unfr0zen/opentherm-capabilities-v1";
+const RETURN: u8 = 1;
+const PRESSURE: u8 = 2;
+const DIAG_CODE: u8 = 4;
+const DHW_TEMP: u8 = 8;
+const DHW_ACTIVE: u8 = 16;
+const COMBINED: u8 = 32;
+const ALL_CAPABILITIES: u8 = RETURN | PRESSURE | DIAG_CODE | DHW_TEMP | DHW_ACTIVE | COMBINED;
+
+fn measurement_bit(key: &str) -> u8 {
+    match key {
+        "opentherm_return_temperature" => RETURN,
+        "opentherm_water_pressure" => PRESSURE,
+        "opentherm_diagnostic_code" => DIAG_CODE,
+        "opentherm_dhw_temperature" => DHW_TEMP,
+        _ => 0,
+    }
+}
+
+pub(crate) fn capability_bits(values: &Fields) -> u8 {
+    let mut bits = 0;
+    for key in ["opentherm_return_temperature", "opentherm_water_pressure",
+                "opentherm_diagnostic_code", "opentherm_dhw_temperature"] {
+        if values.get(key).is_some_and(Value::is_number) {
+            bits |= measurement_bit(key);
+        }
+    }
+    // OFF alone does not prove DHW is implemented.
+    if values.get("opentherm_dhw_active").and_then(Value::as_bool) == Some(true) {
+        bits |= DHW_ACTIVE;
+    }
+    if graph_index(values) == Some(3) { bits |= COMBINED; }
+    bits
+}
+
+fn load_capabilities(path: &Path) -> Option<u8> {
+    let data = std::fs::read(path).ok()?;
+    if data.len() != 1 || data[0] & !ALL_CAPABILITIES != 0 { return None; }
+    Some(data[0])
+}
+
+fn save_capabilities(path: &Path, bits: u8) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    // Only the single telemetry watcher writes this application-owned file.
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    let result = f.write_all(&[bits]).and_then(|_| f.sync_all())
+        .and_then(|_| std::fs::rename(&tmp, path));
+    if result.is_err() { let _ = std::fs::remove_file(&tmp); }
+    result
+}
+
+pub const NUMBERS: [(&str, &str, &str, &str); 6] = [
+    ("opentherm_requested_flow_temperature", "Requested Supply Temperature", "°C", "temperature"),
+    ("opentherm_flow_temperature", "Boiler Flow Temperature", "°C", "temperature"),
+    ("opentherm_return_temperature", "Boiler Return Temperature", "°C", "temperature"),
+    ("opentherm_dhw_temperature", "DHW Temperature", "°C", "temperature"),
+    ("opentherm_modulation", "Boiler Modulation", "%", ""),
+    ("opentherm_water_pressure", "CH Water Pressure", "bar", "pressure"),
+];
+pub const FLAGS: [(&str, &str, &str); 4] = [
+    ("opentherm_ch_active", "Central Heating Active", "running"),
+    ("opentherm_dhw_active", "DHW Active", "running"),
+    ("opentherm_source_on", "Burner Active", "running"),
+    ("opentherm_fault", "Boiler Fault", "problem"),
+];
+pub const CODES: [(&str, &str); 2] = [
+    ("opentherm_oem_fault_code", "Boiler OEM Fault Code"),
+    ("opentherm_diagnostic_code", "Boiler Diagnostic Code"),
+];
+pub const TIMES: [(&str, &str); 2] = [
+    ("opentherm_diagnostics_timestamp", "Boiler Diagnostics Last Measured"),
+    ("opentherm_control_timestamp", "Requested Supply Temperature Last Calculated"),
+];
+
+// Only the Gen 3 platform and its event schema have been validated.
+pub fn supported_platform(name: &str) -> bool { name == "diamond3" }
+
+pub const GRAPH_NUMBERS: [(&str, &str); 4] = [
+    ("opentherm_ch_flow_temperature", "Boiler Flow Temperature (CH)"),
+    ("opentherm_dhw_primary_flow_temperature", "Boiler Flow Temperature (DHW)"),
+    ("opentherm_idle_flow_temperature", "Boiler Flow Temperature (Idle)"),
+    ("opentherm_combined_flow_temperature", "Boiler Flow Temperature (CH + DHW)"),
+];
+
+fn graph_index(values: &Fields) -> Option<usize> {
+    match (values.get("opentherm_ch_active").and_then(Value::as_bool),
+           values.get("opentherm_dhw_active").and_then(Value::as_bool)) {
+        (Some(true), Some(false)) => Some(0),
+        (Some(false), Some(true)) => Some(1),
+        (Some(false), Some(false)) => Some(2),
+        (Some(true), Some(true)) => Some(3),
+        _ => None,
+    }
+}
+
+fn graph_values(values: &mut Fields) {
+    let selected = graph_index(values);
+    let flow = values.get("opentherm_flow_temperature").cloned().unwrap_or(Value::Null);
+    for (i, (key, _)) in GRAPH_NUMBERS.iter().enumerate() {
+        values.insert((*key).into(), if selected == Some(i) { flow.clone() } else { Value::Null });
+    }
+}
+
+pub fn enabled(dev: &Fields) -> bool {
+    dev.get("heat_link_heat_type").and_then(Value::as_str) == Some("opentherm")
+}
+
+pub fn dhw_temperature_supported(dev: &Fields) -> bool {
+    enabled(dev) && dev.get("has_hot_water_temperature").and_then(Value::as_bool) == Some(true)
+        && dev.get("boiler_type").and_then(Value::as_str) == Some("combi")
+}
+
+fn empty_state() -> Fields {
+    NUMBERS.iter().map(|(k, ..)| *k)
+        .chain(GRAPH_NUMBERS.iter().map(|(k, ..)| *k))
+        .chain(FLAGS.iter().map(|(k, ..)| *k))
+        .chain(CODES.iter().map(|(k, ..)| *k))
+        .chain(TIMES.iter().map(|(k, ..)| *k))
+        .map(|k| (k.into(), Value::Null)).collect()
+}
+
+#[derive(Default)]
+pub struct Watch {
+    shown: Mutex<Fields>,
+    capabilities: AtomicU8,
+    discovery_ready: AtomicBool,
+    cleanup_done: AtomicBool,
+    listeners: Mutex<std::collections::BTreeMap<&'static str, Box<dyn Fn() + Send + Sync>>>,
+}
+
+impl Watch {
+    pub fn on_change(&self, transport: &'static str, f: impl Fn() + Send + Sync + 'static) {
+        self.listeners.lock().unwrap().insert(transport, Box::new(f));
+    }
+
+    fn notify(&self) {
+        for f in self.listeners.lock().unwrap().values() { f(); }
+    }
+
+    pub fn shown(&self) -> Fields {
+        let mut fields = empty_state();
+        fields.extend(self.shown.lock().unwrap().clone());
+        fields
+    }
+
+    pub(crate) fn combined_seen(&self) -> bool { self.capabilities.load(Ordering::Relaxed) & COMBINED != 0 }
+    pub(crate) fn dhw_seen(&self) -> bool { self.capabilities.load(Ordering::Relaxed) & (DHW_ACTIVE | DHW_TEMP) != 0 }
+    pub(crate) fn measurement_supported(&self, key: &str) -> bool {
+        let bit = measurement_bit(key);
+        bit == 0 || self.capabilities.load(Ordering::Relaxed) & bit != 0
+    }
+    pub(crate) fn learn_capabilities(&self, bits: u8) -> bool {
+        let bits = bits & ALL_CAPABILITIES;
+        self.capabilities.fetch_or(bits, Ordering::Relaxed) & bits != bits
+    }
+    pub(crate) fn discovery_ready(&self) -> bool { self.discovery_ready.load(Ordering::Acquire) }
+    pub(crate) fn cleanup_done(&self) -> bool { self.cleanup_done.load(Ordering::Relaxed) }
+    pub(crate) fn mark_cleanup_done(&self) { self.cleanup_done.store(true, Ordering::Relaxed); }
+
+    fn update(&self, next: Fields) -> bool {
+        let mut old = self.shown.lock().unwrap();
+        if *old == next { return false; }
+        *old = next;
+        true
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Sample {
+    timestamp: i64,
+    values: Fields,
+}
+
+#[derive(Default)]
+struct Samples {
+    diagnostics: Option<Sample>,
+    control: Option<Sample>,
+    capabilities: u8,
+}
+
+fn decimal(s: &str) -> Value {
+    s.parse::<f64>().ok().filter(|n| n.is_finite()).map_or(Value::Null, |n| num((n * 100.0).round() / 100.0))
+}
+
+fn flag(s: &str) -> Value {
+    match s {
+        "0" => false.into(),
+        "1" => true.into(),
+        _ => Value::Null,
+    }
+}
+
+fn code(s: &str) -> Value {
+    s.parse::<u32>().ok().map_or(Value::Null, Value::from)
+}
+
+fn timestamp(t: i64) -> Value {
+    chrono::DateTime::from_timestamp(t, 0)
+        .map_or(Value::Null, |d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true).into())
+}
+
+fn fresh(t: i64, now: i64) -> bool {
+    (-FUTURE_TOLERANCE..=MAX_AGE).contains(&now.saturating_sub(t))
+}
+
+fn parse(line: &str) -> Option<(bool, Sample)> {
+    let mut words = line.split_whitespace();
+    let logged = words.next()?;
+    let event = words.next()?;
+    match event {
+        "RemoteModulatingBoilerDiag" => {
+            // Do not silently shift positions if another firmware adds
+            // fields, or accept arbitrary truncated records.
+            let f: Vec<_> = words.collect();
+            if f.len() != 23 { return None; }
+            let t = f[0].parse::<i64>().ok()?;
+            let mut values = Fields::new();
+            for (key, i) in [("opentherm_fault", 1), ("opentherm_ch_active", 2),
+                             ("opentherm_dhw_active", 3), ("opentherm_source_on", 4)] {
+                values.insert(key.into(), flag(f[i]));
+            }
+            for (key, i) in [("opentherm_modulation", 15), ("opentherm_water_pressure", 16),
+                             ("opentherm_flow_temperature", 17), ("opentherm_dhw_temperature", 18),
+                             ("opentherm_return_temperature", 20)] {
+                values.insert(key.into(), decimal(f[i]));
+            }
+            values.insert("opentherm_oem_fault_code".into(), code(f[14]));
+            values.insert("opentherm_diagnostic_code".into(), code(f[21]));
+            graph_values(&mut values);
+            Some((true, Sample { timestamp: t, values }))
+        }
+        "RethinkStateResults" => {
+            let f: Vec<_> = words.collect();
+            if f.len() != 19 { return None; }
+            let t = chrono::NaiveDateTime::parse_from_str(logged, "%Y-%m-%dT%H:%M:%S").ok()?.and_utc().timestamp();
+            let mut values = Fields::new();
+            values.insert("opentherm_requested_flow_temperature".into(), decimal(f[6]));
+            Some((false, Sample { timestamp: t, values }))
+        }
+        _ => None,
+    }
+}
+
+impl Samples {
+    fn line(&mut self, line: &str, now: i64) {
+        let Some((diag, sample)) = parse(line) else { return; };
+        // Ignore records implausibly far in the future, including after a
+        // clock adjustment. Accept equal timestamps (control recalculations
+        // can occur in the same second), in file order.
+        if sample.timestamp > now.saturating_add(FUTURE_TOLERANCE) { return; }
+        if diag {
+            self.capabilities |= capability_bits(&sample.values);
+        }
+        let slot = if diag { &mut self.diagnostics } else { &mut self.control };
+        if slot.as_ref().is_none_or(|old| sample.timestamp >= old.timestamp || old.timestamp > now.saturating_add(FUTURE_TOLERANCE)) {
+            *slot = Some(sample);
+        }
+    }
+
+    fn shown(&self, now: i64) -> Fields {
+        let mut state = empty_state();
+        for (sample, key) in [(&self.diagnostics, TIMES[0].0), (&self.control, TIMES[1].0)] {
+            if let Some(sample) = sample {
+                state.insert(key.into(), timestamp(sample.timestamp));
+                if fresh(sample.timestamp, now) {
+                    state.extend(sample.values.clone());
+                }
+            }
+        }
+        state
+    }
+}
+
+struct Reader {
+    inode: u64,
+    dev: u64,
+    reader: BufReader<File>,
+}
+
+impl Reader {
+    fn open(path: &Path) -> Option<Self> {
+        let file = File::open(path).ok()?;
+        let metadata = file.metadata().ok()?;
+        Some(Self { inode: metadata.ino(), dev: metadata.dev(), reader: BufReader::new(file) })
+    }
+
+    fn current(&mut self, path: &Path) -> bool {
+        let Ok(position) = self.reader.stream_position() else { return false; };
+        std::fs::metadata(path).is_ok_and(|m| m.ino() == self.inode && m.dev() == self.dev && m.len() >= position)
+    }
+
+    fn read(&mut self, samples: &mut Samples, now: i64) -> std::io::Result<()> {
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let n = self.reader.read_until(b'\n', &mut line)?;
+            if n == 0 { return Ok(()); }
+            if !line.ends_with(b"\n") {
+                self.reader.seek_relative(-(n as i64))?;
+                return Ok(());
+            }
+            if let Ok(line) = std::str::from_utf8(&line) {
+                samples.line(line, now);
+            }
+        }
+    }
+}
+
+/// Runs only for MQTT. No wake locks, boiler commands or settings writes.
+pub fn watch(state: Arc<Watch>, path: PathBuf, settings: PathBuf, changed: impl Fn() + Send + Sync + 'static) {
+    let cache = Path::new(CAPABILITIES_PATH);
+    let mut saved_caps = load_capabilities(cache);
+    if let Some(bits) = saved_caps { state.learn_capabilities(bits); }
+    std::thread::spawn(move || {
+        let mut reader: Option<Reader> = None;
+        let mut samples = Samples::default();
+        let mut persist_retry = std::time::Instant::now();
+        loop {
+            let now = chrono::Utc::now().timestamp();
+            let config = std::fs::read(&settings).unwrap_or_default();
+            if crate::nlsettings::value(&config, "heatlinkheat") == Some(b"opentherm".as_slice()) {
+                // Drain the old file before opening its replacement, unless
+                // it was truncated. A buffered partial line is retried.
+                if let Some(old) = reader.as_mut() {
+                    if old.read(&mut samples, now).is_err() || !old.current(&path) {
+                        reader = None;
+                    }
+                }
+                if reader.is_none() {
+                    reader = Reader::open(&path);
+                    if let Some(new) = reader.as_mut() {
+                        if new.read(&mut samples, now).is_err() { reader = None; }
+                    }
+                }
+                let capabilities_new = state.learn_capabilities(samples.capabilities);
+                // Don't clear retained entities until the first readable log
+                // has been scanned. An absent log is not negative evidence.
+                let ready_new = reader.is_some() && samples.diagnostics.is_some()
+                    && !state.discovery_ready.swap(true, Ordering::AcqRel);
+                let bits = state.capabilities.load(Ordering::Relaxed);
+                if bits != saved_caps.unwrap_or(0) && std::time::Instant::now() >= persist_retry {
+                    match save_capabilities(cache, bits) {
+                        Ok(()) => saved_caps = Some(bits),
+                        Err(e) => {
+                            crate::logf!("opentherm capabilities: save failed: {e}");
+                            persist_retry = std::time::Instant::now() + Duration::from_secs(60);
+                        }
+                    }
+                }
+                let updated = state.update(samples.shown(now));
+                if updated || capabilities_new || ready_new { changed(); state.notify(); }
+            } else {
+                reader = None;
+                samples = Samples::default();
+                // A failed/partial settings read is not a boiler change.
+                // Clear evidence only for an explicit non-OpenTherm mode.
+                let mut caps_changed = false;
+                if crate::nlsettings::value(&config, "heatlinkheat").is_some() {
+                    caps_changed = state.capabilities.swap(0, Ordering::Relaxed) != 0;
+                    state.discovery_ready.store(false, Ordering::Release);
+                    state.cleanup_done.store(false, Ordering::Relaxed);
+                    if saved_caps.is_some() {
+                        match std::fs::remove_file(cache) {
+                            Ok(()) => saved_caps = None,
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => saved_caps = None,
+                            Err(_) => {}
+                        }
+                    }
+                }
+                if state.update(empty_state()) || caps_changed { changed(); state.notify(); }
+            }
+            std::thread::sleep(POLL);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // Captured field values, with synthetic timestamps (no device identifiers).
+    const DIAG: &str = "2026-01-01T00:00:00 RemoteModulatingBoilerDiag 1767225600 0 1 0 1 0 0 0 0 0 0 0 0 0 0 43.000000 - 50.500000 50.500000 - - - 0";
+    const IDLE: &str = "2026-01-01T00:00:00 RemoteModulatingBoilerDiag 1767225600 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.000000 - 65.399994 45.600006 - - - 0";
+    const CONTROL: &str = "2026-01-01T00:00:00 RethinkStateResults 21.000 20.720 21.280 21.000 1000.000 -1.000 55.000 0.000 false false false 0 0 true true 0 21 \"CARBON\" 21.110";
+    const T: i64 = 1767225600;
+
+    #[test]
+    fn opentherm_graph_categories_preserve_original_and_unknowns() {
+        for (ch, dhw, expected) in [(Some(true), Some(false), Some(0)),
+            (Some(false), Some(true), Some(1)), (Some(false), Some(false), Some(2)),
+            (Some(true), Some(true), Some(3)), (None, Some(false), None),
+            (Some(true), None, None), (None, Some(true), None), (None, None, None)] {
+            let mut v = Fields::new();
+            v.insert("opentherm_ch_active".into(), json!(ch));
+            v.insert("opentherm_dhw_active".into(), json!(dhw));
+            v.insert("opentherm_flow_temperature".into(), json!(54.5));
+            graph_values(&mut v);
+            assert_eq!(v["opentherm_flow_temperature"], json!(54.5));
+            for (i, (key, _)) in GRAPH_NUMBERS.iter().enumerate() {
+                assert_eq!(v[*key], if expected == Some(i) { json!(54.5) } else { Value::Null });
+            }
+            v.insert("opentherm_flow_temperature".into(), Value::Null);
+            graph_values(&mut v);
+            for (key, _) in GRAPH_NUMBERS { assert_eq!(v[key], Value::Null); }
+        }
+        let (_, s) = parse(DIAG).unwrap();
+        assert_eq!(s.values[GRAPH_NUMBERS[0].0], json!(50.5));
+        let (_, s) = parse(IDLE).unwrap();
+        assert_eq!(s.values[GRAPH_NUMBERS[2].0], json!(65.4));
+    }
+
+    #[test]
+    fn opentherm_capabilities_learn_only_valid_evidence_and_survive_missing_samples() {
+        let mut samples = Samples::default();
+        samples.line(DIAG, T);
+        assert_eq!(samples.capabilities, DHW_TEMP);
+        let mut values = Fields::new();
+        values.insert("opentherm_return_temperature".into(), json!(42.5));
+        values.insert("opentherm_water_pressure".into(), json!(0));
+        values.insert("opentherm_diagnostic_code".into(), json!(0));
+        values.insert("opentherm_dhw_active".into(), json!(true));
+        values.insert("opentherm_ch_active".into(), json!(true));
+        let watch = Watch::default();
+        assert!(watch.learn_capabilities(samples.capabilities | capability_bits(&values)));
+        assert!(watch.combined_seen() && watch.dhw_seen());
+        for key in ["opentherm_return_temperature", "opentherm_water_pressure",
+                    "opentherm_diagnostic_code", "opentherm_dhw_temperature"] {
+            assert!(watch.measurement_supported(key));
+        }
+        assert!(!watch.learn_capabilities(capability_bits(&Fields::new())));
+        assert!(watch.measurement_supported("opentherm_water_pressure"));
+        let blank = Watch::default();
+        assert!(!blank.measurement_supported("opentherm_water_pressure"));
+        assert!(blank.measurement_supported("opentherm_flow_temperature"));
+        assert!(!blank.dhw_seen());
+    }
+
+    #[test]
+    fn opentherm_capability_cache_roundtrip_and_invalid_cache() {
+        let dir = std::env::temp_dir().join(format!("nestlocal-ot-caps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("caps");
+        assert_eq!(load_capabilities(&file), None);
+        save_capabilities(&file, RETURN | DHW_TEMP).unwrap();
+        assert_eq!(load_capabilities(&file), Some(RETURN | DHW_TEMP));
+        let watch = Watch::default();
+        watch.learn_capabilities(load_capabilities(&file).unwrap());
+        assert!(watch.measurement_supported("opentherm_return_temperature"));
+        assert!(!watch.measurement_supported("opentherm_water_pressure"));
+        std::fs::write(&file, [255]).unwrap();
+        assert_eq!(load_capabilities(&file), None);
+        std::fs::write(&file, [RETURN, PRESSURE]).unwrap();
+        assert_eq!(load_capabilities(&file), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn opentherm_supported_platforms() {
+        assert!(supported_platform("diamond3"));
+        for name in ["diamond", "j49", "unknown", "thermostat-e"] {
+            assert!(!supported_platform(name));
+        }
+    }
+
+    #[test]
+    fn active_diagnostics_decode_and_nulls_stay_null() {
+        let (_, s) = parse(DIAG).unwrap();
+        assert_eq!(s.timestamp, T);
+        assert_eq!(s.values["opentherm_ch_active"], json!(true));
+        assert_eq!(s.values["opentherm_source_on"], json!(true));
+        assert_eq!(s.values["opentherm_dhw_active"], json!(false));
+        assert_eq!(s.values["opentherm_modulation"], json!(43));
+        assert_eq!(s.values["opentherm_flow_temperature"], json!(50.5));
+        assert_eq!(s.values["opentherm_dhw_temperature"], json!(50.5));
+        assert_eq!(s.values["opentherm_return_temperature"], Value::Null);
+        assert_eq!(s.values["opentherm_water_pressure"], Value::Null);
+        assert_eq!(s.values["opentherm_oem_fault_code"], json!(0));
+    }
+
+    #[test]
+    fn idle_and_requested_values_are_distinct() {
+        let (_, s) = parse(IDLE).unwrap();
+        assert_eq!(s.values["opentherm_modulation"], json!(0));
+        assert_eq!(s.values["opentherm_source_on"], json!(false));
+        assert_eq!(s.values["opentherm_flow_temperature"], json!(65.4));
+        let (diag, s) = parse(CONTROL).unwrap();
+        assert!(!diag);
+        assert_eq!(s.timestamp, T);
+        assert_eq!(s.values["opentherm_requested_flow_temperature"], json!(55));
+    }
+
+    #[test]
+    fn old_records_do_not_overwrite_new_ones_and_expire() {
+        let mut samples = Samples::default();
+        samples.line(DIAG, T);
+        samples.line(CONTROL, T);
+        samples.line(&IDLE.replace("1767225600", "1767225599"), T);
+        assert_eq!(samples.shown(T)["opentherm_modulation"], json!(43));
+        let stale = samples.shown(T + MAX_AGE + 1);
+        assert_eq!(stale["opentherm_modulation"], Value::Null);
+        assert_eq!(stale["opentherm_source_on"], Value::Null);
+        assert_eq!(stale[GRAPH_NUMBERS[0].0], Value::Null);
+        assert_eq!(stale["opentherm_requested_flow_temperature"], Value::Null);
+        assert_eq!(stale["opentherm_diagnostics_timestamp"], json!("2026-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn reader_handles_partial_lines_rotation_and_truncation() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("nestlocal-opentherm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("nlevent");
+        let (part, last) = DIAG.rsplit_once(' ').unwrap();
+        std::fs::write(&path, part).unwrap();
+        let mut reader = Reader::open(&path).unwrap();
+        let mut samples = Samples::default();
+        reader.read(&mut samples, T).unwrap();
+        assert!(samples.diagnostics.is_none());
+        writeln!(std::fs::OpenOptions::new().append(true).open(&path).unwrap(), " {last}").unwrap();
+        reader.read(&mut samples, T).unwrap();
+        assert_eq!(samples.shown(T)["opentherm_modulation"], json!(43));
+        std::fs::rename(&path, dir.join("nlevent#1")).unwrap();
+        std::fs::write(&path, format!("{CONTROL}\n")).unwrap();
+        assert!(!reader.current(&path));
+        let mut reader = Reader::open(&path).unwrap();
+        reader.read(&mut samples, T).unwrap();
+        assert_eq!(samples.shown(T)["opentherm_requested_flow_temperature"], json!(55));
+        std::fs::write(&path, b"").unwrap();
+        assert!(!reader.current(&path));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn schema_headers_and_truncated_records_are_ignored() {
+        assert!(parse("2026-01-01T00:00:00 %RemoteModulatingBoilerDiag {}").is_none());
+        assert!(parse(DIAG.rsplit_once(' ').unwrap().0).is_none());
+        assert!(parse("2026-01-01T00:00:00 RethinkStateResults 21").is_none());
+        assert_eq!(flag("-"), Value::Null);
+        assert_eq!(decimal("NaN"), Value::Null);
+    }
+}

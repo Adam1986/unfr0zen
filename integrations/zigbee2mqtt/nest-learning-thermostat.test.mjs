@@ -213,3 +213,34 @@ test("motion writes true to the weather cluster's motion attribute with Nest's c
   assert.equal(writes[0][1][6].value, 1);
   assert.equal(writes[0][2].manufacturerCode, 0x10d6);
 });
+
+test("OpenTherm manufacturer reports preserve unavailable, false and zero", () => {
+  const converter = definition.fromZigbee.find((c) => c?.cluster === String(0xfc02));
+  const state = converter.convert(null, {data:{1:"41.9",4:"0",6:"false",7:"null",10:"0",11:"not JSON",12:'"2026-11-30T08:00:00Z"'}});
+  assert.equal(state.opentherm_flow_temperature,41.9);
+  assert.equal(state.opentherm_modulation,0);
+  assert.equal(state.opentherm_ch_active,false);
+  assert.equal(state.opentherm_dhw_active,null);
+  assert.equal(state.opentherm_oem_fault_code,0);
+  assert.equal(state.opentherm_diagnostic_code,undefined);
+  assert.equal(state.opentherm_diagnostics_timestamp,"2026-11-30T08:00:00Z");
+});
+
+test("True Radiant duration and DHW target have bounded whole-number writes", async () => {
+  for (const [key,id,good,bad] of [
+    ["true_radiant_max_duration",49,[0,5],[-1,6,2.5,null,true,""]],
+    ["hot_water_temperature",50,[40,65],[39,66,50.5,null,false,""]],
+  ]) {
+    const entity = endpoint(1);
+    const meta = {device:{getEndpoint: (n) => {assert.equal(n,id); return entity;}}};
+    for (const value of good) {
+      await writer(key).convertSet(null,key,value,meta);
+      assert.deepEqual(entity.writes.at(-1),["genAnalogOutput",{presentValue:value}]);
+    }
+    for (const value of bad) {
+      const count = entity.writes.length;
+      await assert.rejects(writer(key).convertSet(null,key,value,meta));
+      assert.equal(entity.writes.length,count);
+    }
+  }
+});
