@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Optional password pre-entry for the public test deployment."""
 import getpass
+import hashlib
 import ipaddress
 import re
 import sys
@@ -35,6 +36,13 @@ def main():
         f"operation={operation}; expected={expected}\n"
         + (directory / "remote-deploy.sh").read_text(encoding="utf-8")
     )
+    if operation == "install":
+        digest = hashlib.sha256()
+        with (directory / "nestlocal-armv7").open("rb") as payload:
+            for chunk in iter(lambda: payload.read(65536), b""):
+                digest.update(chunk)
+        if digest.hexdigest() != expected:
+            raise ValueError("local binary checksum mismatch")
     # Require an already verified host key. Never auto-accept one.
     client = paramiko.SSHClient()
     known_hosts = Path.home() / ".ssh" / "known_hosts"
@@ -85,6 +93,8 @@ def main():
         status = channel.recv_exit_status()
         for reader in readers:
             reader.join()
+        if status != 0:
+            print("Deployment did not complete successfully; check Monit/sleep before retrying.", file=sys.stderr)
         return status if status >= 0 else 1
     finally:
         client.close()
