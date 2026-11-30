@@ -126,6 +126,9 @@ jobs:
 
           (cd build && sha256sum nestlocal-armv7 > nestlocal-armv7.sha256)
           git rev-parse HEAD > build/source-commit.txt
+          sh -n testing/opentherm/remote-deploy.sh
+          sh -n testing/opentherm/deploy.sh
+          cp testing/opentherm/* build/
 
       - name: Upload Nestlocal artifact
         uses: actions/upload-artifact@v4
@@ -135,5 +138,9 @@ jobs:
             build/nestlocal-armv7
             build/nestlocal-armv7.sha256
             build/source-commit.txt
+            build/remote-deploy.sh
+            build/deploy.sh
+            build/deploy.ps1
+            build/README.md
           if-no-files-found: error
           retention-days: 14
