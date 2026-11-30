@@ -10,11 +10,85 @@ Windows PowerShell: ` .\deploy.ps1 -NestIP 192.168.0.123 ` (substitute your IP).
 Linux: `sh deploy.sh 192.168.0.123`.
 Raw SSH (no SCP or base64), checksum validation, verified original backup, replace only nestlocal, check running executable and Monit, attempt rollback on failure. Normal sleep restored at exit. No reboot needed. Never run two deployments concurrently.
 ## Verify
-Confirm normal thermostat UI/heating, MQTT availability and `monit summary`. Verify True Radiant vs Early-On and 0–5 h slider as supported. OpenTherm entities require the correct system configuration; optional readings require evidence. Allow several native measurement cycles. Test DHW target only if supported; restore prior setting afterwards. Confirm sleep.
+Confirm normal thermostat UI/heating, availability through your chosen integration (MQTT, Zigbee or Matter) and `monit summary`. Verify True Radiant vs Early-On and 0–5 h slider or Matter select as supported. OpenTherm entities require the correct system configuration; optional readings require evidence. Allow several native measurement cycles. Test DHW target only if supported; restore prior setting afterwards. Confirm sleep.
 ## Rollback
 Stop sleep as above. Windows: `.\deploy.ps1 -NestIP 192.168.0.123 -Rollback`; Linux: `sh deploy.sh 192.168.0.123 rollback`. Verified original daemon restored; backup retained. Verify HA and normal operation and re-enable update entity/automations if desired. Retained MQTT discovery from the test can remain; remove only test-created topics after confirming they are no longer published, never clear the entire MQTT tree. If SSH unavailable use official recovery.
 ## Feedback
 Report generation, firmware, Unfr0zen version, equipment type, boiler model, observed entities, problems and native executable SHA-256 (`sha256sum /nestlabs/sbin/nlclient`). Include relevant `RemoteModulatingBoilerDiag` and `RethinkStateResults` records from `/media/log/nlevent`, including schema headers where present. Scrub identifiers; never share credentials or whole settings files. Different firmware may omit/change properties or log schema. No native binaries needed for initial tests.
+
+## Nest firmware compatibility (versions other than 6.4-8)
+
+The public test targets third-generation Nest Learning Thermostats. The OpenTherm and True Radiant behaviour has previously been tested on Nest firmware **6.4-8**. Other Nest firmware versions may work, but are not yet validated. The Nest firmware version is separate from the Unfr0zen version (the installer still requires an official Unfr0zen v0.6.0 installation).
+
+If your Gen 3 Nest runs a different firmware version, please report it even if everything appears to work. The native `nlclient` executable can help identify differences in equipment properties and OpenTherm event schemas. The following procedure copies the file for compatibility analysis; it does not flash firmware, modify `nlclient`, or install the public-testing daemon.
+
+### 1. Identify the firmware and native executable
+
+Note the Nest software version shown in the thermostat's technical information, then connect over SSH from your computer (replace the example IP with your own):
+
+```sh
+ssh root@192.168.0.123
+```
+
+Run these commands on the Nest:
+
+```sh
+monit stop nlsleepd
+cat /etc/unfr0zen/version
+sha256sum /nestlabs/sbin/nlclient
+exit
+```
+
+Keep a copy of the version and SHA-256 output for your report. Sleep is temporarily disabled to keep the SSH transfer reliable; restore it immediately afterwards, including if the transfer fails or is cancelled.
+
+### 2. Copy the native executable to your computer
+
+Run the following **on your computer, not inside the Nest SSH session**, from a folder where you can save the file.
+
+**Windows (Command Prompt / cmd.exe, not PowerShell):**
+
+```bat
+ssh -T root@192.168.0.123 "cat /nestlabs/sbin/nlclient" > nlclient.bin
+ssh root@192.168.0.123 "monit start nlsleepd"
+certutil -hashfile nlclient.bin SHA256
+```
+
+**Linux or macOS (terminal):**
+
+```sh
+ssh -T root@192.168.0.123 'cat /nestlabs/sbin/nlclient' > nlclient.bin
+ssh root@192.168.0.123 'monit start nlsleepd'
+```
+
+On Linux, verify the downloaded file:
+
+```sh
+sha256sum nlclient.bin
+```
+
+On macOS, use:
+
+```sh
+shasum -a 256 nlclient.bin
+```
+
+Compare the local SHA-256 with the hash recorded on the Nest. They must match exactly (letter case does not matter). If they do not, do not submit the file; repeat the transfer. If any command fails or you cancel the transfer, reconnect and run `monit start nlsleepd` before doing anything else. Check `monit summary` if necessary. No SCP/SFTP server is required; the binary is streamed directly over SSH. Windows Command Prompt is used to avoid binary corruption caused by redirection in older PowerShell versions.
+
+### 3. Report compatibility on GitHub
+
+Open a [GitHub issue](https://github.com/Adam1986/unfr0zen/issues/new) titled `Gen 3 firmware compatibility – <Nest firmware version>`. If Issues is not enabled on this fork, report the details in [public-testing PR #3](https://github.com/Adam1986/unfr0zen/pull/3) instead.
+
+Include:
+
+- Nest generation (Gen 3), exact Nest firmware version and Unfr0zen version.
+- Native `nlclient` SHA-256 hash and whether any native patches are installed.
+- Heating equipment type (radiant or forced air), OpenTherm or on/off control, and boiler model if applicable.
+- Integration method (MQTT, Zigbee or Matter), and what works or does not work if you have tested the build.
+- Relevant, sanitised `RemoteModulatingBoilerDiag` and `RethinkStateResults` event records, including schema headers when available.
+
+The hash and report may be sufficient to identify an already-known version. Keep the verified `nlclient.bin` available for further analysis. If you have permission to redistribute the proprietary executable, compress **only** `nlclient.bin` into a ZIP named `nlclient-gen3-<firmware-version>.zip` and attach it to the issue. If you are unsure whether public redistribution is permitted, submit the report and hash first and ask the maintainer how to provide the file appropriately. Do not upload complete firmware images, settings files, credentials, serial numbers, or unsanitised logs.
+
+Compatibility can then be investigated and, where necessary, implemented and tested against that firmware version. A submitted report or executable does not by itself establish support.
 
 ## Integration transport testing
 
