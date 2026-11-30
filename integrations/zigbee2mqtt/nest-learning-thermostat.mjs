@@ -125,6 +125,8 @@ const OUTPUTS = {
   fan_schedule_end: 9,
   screen_timeout: 40,
   screen_brightness: 42,
+  true_radiant_max_duration: 49,
+  hot_water_temperature: 50,
 };
 const INPUTS = { time_to_target: 5, filter_runtime: 6 };
 const HOT_WATER_BOOST = 44;
@@ -136,6 +138,7 @@ const SWITCHES = {
   home_away_assist: 11,
   sunblock: 12,
   early_on: 13,
+  true_radiant: 48,
   eco_heat_limit: 14,
   eco_cool_limit: 15,
   humidity_control: 16,
@@ -151,6 +154,7 @@ const SWITCH_LABELS = {
   home_away_assist: ["Home/Away Assist", "mdi:home-account", "Eco when no one is home"],
   sunblock: ["Sunblock", "mdi:weather-sunny", "Corrects for direct sunlight"],
   early_on: ["Early-On", "mdi:clock-fast", "Starts early to reach the target on time"],
+  true_radiant: ["True Radiant", "mdi:radiator", "Native radiant heating preheating"],
   eco_heat_limit: ["Eco heat limit", "mdi:leaf", "Heats to the eco heat temperature while in eco"],
   eco_cool_limit: ["Eco cool limit", "mdi:leaf", "Cools to the eco cool temperature while in eco"],
   humidity_control: ["Humidity control", "mdi:water-percent", "Runs the (de)humidifier"],
@@ -266,6 +270,27 @@ const COOL_SETPOINTS = 0x02;
 // Hot water schedule, manufacturer-specific: attribute d (0 Monday to 6
 // Sunday) is that day's on periods, a string "06:00-08:00,17:00-20:00".
 const HOT_WATER = 0xfc01;
+const OPENTHERM = 0xfc02;
+const OT_FIELDS = [
+  ['opentherm_requested_flow_temperature','Requested Supply Temperature','°C'],
+  ['opentherm_flow_temperature','Boiler Flow Temperature','°C'],
+  ['opentherm_return_temperature','Boiler Return Temperature','°C'],
+  ['opentherm_dhw_temperature','DHW Temperature','°C'],
+  ['opentherm_modulation','Boiler Modulation','%'],
+  ['opentherm_water_pressure','CH Water Pressure','bar'],
+  ['opentherm_ch_active','Central Heating Active','bool'],
+  ['opentherm_dhw_active','DHW Active','bool'],
+  ['opentherm_source_on','Burner Active','bool'],
+  ['opentherm_fault','Boiler Fault','bool'],
+  ['opentherm_oem_fault_code','Boiler OEM Fault Code',''],
+  ['opentherm_diagnostic_code','Boiler Diagnostic Code',''],
+  ['opentherm_diagnostics_timestamp','Boiler Diagnostics Last Measured','timestamp'],
+  ['opentherm_control_timestamp','Requested Supply Temperature Last Calculated','timestamp'],
+  ['opentherm_ch_flow_temperature','Boiler Flow Temperature (CH)','°C'],
+  ['opentherm_dhw_primary_flow_temperature','Boiler Flow Temperature (DHW)','°C'],
+  ['opentherm_idle_flow_temperature','Boiler Flow Temperature (Idle)','°C'],
+  ['opentherm_combined_flow_temperature','Boiler Flow Temperature (CH + DHW)','°C'],
+];
 const HOT_WATER_NAME = String(HOT_WATER); // the cluster's name in Zigbee2MQTT's messages
 const heatingWeeks = new WeakMap();
 const scheduleReads = new WeakMap();
@@ -381,6 +406,22 @@ function updatedWeek(cache, endpoint, mode, changes) {
 }
 
 const nest = {
+  opentherm: {
+    cluster: String(OPENTHERM),
+    type: ['attributeReport','readResponse'],
+    convert: (model, msg) => {
+      const result = {};
+      for (const [id, value] of Object.entries(msg.data)) {
+        const field = OT_FIELDS[Number(id)];
+        if (!field) continue;
+        try {
+          const v = JSON.parse(value);
+          if (v === null || (field[2] === 'bool' ? typeof v === 'boolean' : field[2] === 'timestamp' ? typeof v === 'string' : typeof v === 'number' && Number.isFinite(v))) result[field[0]] = v;
+        } catch { /* Unknown or malformed attributes are ignored. */ }
+      }
+      return result;
+    },
+  },
   // Eco, as the climate's preset.
   preset: {
     cluster: "hvacThermostat",
@@ -969,6 +1010,7 @@ const definition = {
     nest.schedule_mode,
     nest.heating_times,
     nest.hot_water_times,
+    nest.opentherm,
     nest.running,
     nest.backplate,
     nest.outputs,
@@ -1173,6 +1215,21 @@ const definition = {
           .withHomeAssistant({ icon: "mdi:brightness-6" })
           .withDescription("The screen's brightness; setting it turns screen_brightness_auto off"),
       );
+    }
+    for (const [key,label,unit,min,max] of [
+      ['true_radiant_max_duration','True Radiant Max Duration','h',0,5],
+      ['hot_water_temperature','DHW Target Temperature','°C',40,65],
+    ]) {
+      if (has(device, OUTPUTS[key])) result.push(e.numeric(key, ea.ALL).withLabel(label).withUnit(unit).withValueMin(min).withValueMax(max).withValueStep(1).withCategory('config'));
+    }
+    if (has(device, THERMOSTAT, OPENTHERM)) {
+      for (const [key,label,unit] of OT_FIELDS) {
+        let sensor;
+        if (unit === 'bool') sensor = e.binary(key, ea.STATE, true, false);
+        else if (unit === 'timestamp') sensor = e.text(key, ea.STATE).withHomeAssistant({deviceClass:'timestamp', valueTemplate:`{{ value_json.${key} | default('None', true) }}`});
+        else { sensor = e.numeric(key, ea.STATE); if (unit) sensor.withUnit(unit); }
+        result.push(sensor.withLabel(label));
+      }
     }
     if (has(device, OUTPUTS.target_humidity)) {
       result.push(
@@ -1402,7 +1459,7 @@ const definition = {
       }
     };
     for (const [name, id] of Object.entries(OUTPUTS)) {
-      if (name.startsWith("fan_schedule") || name.startsWith("screen_")) {
+      if (name.startsWith("fan_schedule") || name.startsWith("screen_") || name === "true_radiant_max_duration" || name === "hot_water_temperature") {
         await read(id, "genAnalogOutput");
       } else {
         await report(id, "genAnalogOutput", ["presentValue"]);
@@ -1412,7 +1469,7 @@ const definition = {
       if (
         name.startsWith("hot_water") ||
         name.startsWith("screen_") ||
-        ["filter_reminder", "fan_schedule"].includes(name)
+        ["filter_reminder", "fan_schedule", "true_radiant"].includes(name)
       ) {
         await read(id, "genBinaryOutput");
       } else {
@@ -1420,6 +1477,9 @@ const definition = {
       }
     }
     await read(HOT_WATER_BOOST, "genAnalogOutput");
+    if (has(device, THERMOSTAT, OPENTHERM)) {
+      for (let id = 0; id < OT_FIELDS.length; id++) await device.getEndpoint(THERMOSTAT).read(OPENTHERM, [id], {manufacturerCode:NEST_LABS});
+    }
     for (const id of Object.values(INPUTS)) {
       await read(id, "genAnalogInput");
     }

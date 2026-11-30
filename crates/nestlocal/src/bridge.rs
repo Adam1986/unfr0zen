@@ -74,7 +74,7 @@ pub struct Bridge {
     pub brightness: Arc<crate::brightness::Watch>,
     /// Whether the unit has outside power (power.rs).
     pub power: Arc<crate::power::Watch>,
-    opentherm: Arc<crate::opentherm::Watch>,
+    pub(crate) opentherm: Arc<crate::opentherm::Watch>,
     opentherm_platform: bool,
     mqtt: OnceLock<mqtt::Client>,
     /// The unit's wakes since nestlocal started (wake.rs).
@@ -183,6 +183,13 @@ impl Bridge {
         if self.temperature_source() == Some("external") {
             if let Some(reading) = self.sensor.get().and_then(|sensor| sensor.reading()) {
                 s.insert("current_temperature".into(), shown(Some(&reading.into())));
+            }
+        }
+        if self.opentherm_enabled(dev) {
+            s.extend(self.opentherm.shown());
+            if crate::opentherm::dhw_temperature_supported(dev) {
+                s.insert("hot_water_temperature".into(), dev.get("hot_water_temperature")
+                    .filter(|v| v.as_f64().is_some_and(|t| t.is_finite())).cloned().unwrap_or(Value::Null));
             }
         }
         s
@@ -610,13 +617,6 @@ impl Bridge {
         shown.insert("mqtt_reconnects".into(), reconnects.into());
         shown.insert("mqtt_last_disconnect".into(), last_end.map_or(Value::Null, Value::from));
         shown.insert("wakes".into(), self.wakes.load(Ordering::Relaxed).into());
-        if self.opentherm_enabled(dev) {
-            shown.extend(self.opentherm.shown());
-            if crate::opentherm::dhw_temperature_supported(dev) {
-                shown.insert("hot_water_temperature".into(), dev.get("hot_water_temperature")
-                    .filter(|v| v.as_f64().is_some_and(|t| t.is_finite())).cloned().unwrap_or(Value::Null));
-            }
-        }
         shown
     }
 

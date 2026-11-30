@@ -152,9 +152,18 @@ pub struct Watch {
     capabilities: AtomicU8,
     discovery_ready: AtomicBool,
     cleanup_done: AtomicBool,
+    listeners: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl Watch {
+    pub fn on_change(&self, f: impl Fn() + Send + Sync + 'static) {
+        self.listeners.lock().unwrap().push(Box::new(f));
+    }
+
+    fn notify(&self) {
+        for f in self.listeners.lock().unwrap().iter() { f(); }
+    }
+
     pub fn shown(&self) -> Fields {
         let mut fields = empty_state();
         fields.extend(self.shown.lock().unwrap().clone());
@@ -366,7 +375,7 @@ pub fn watch(state: Arc<Watch>, path: PathBuf, settings: PathBuf, changed: impl 
                     }
                 }
                 let updated = state.update(samples.shown(now));
-                if updated || capabilities_new || ready_new { changed(); }
+                if updated || capabilities_new || ready_new { changed(); state.notify(); }
             } else {
                 reader = None;
                 samples = Samples::default();
@@ -385,7 +394,7 @@ pub fn watch(state: Arc<Watch>, path: PathBuf, settings: PathBuf, changed: impl 
                         }
                     }
                 }
-                if state.update(empty_state()) || caps_changed { changed(); }
+                if state.update(empty_state()) || caps_changed { changed(); state.notify(); }
             }
             std::thread::sleep(POLL);
         }
