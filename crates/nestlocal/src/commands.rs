@@ -19,6 +19,8 @@ const SETPOINT: (f64, f64) = (4.5, 35.0);
 /// Assistant's number entities offer.
 pub const ECO_LOW: (f64, f64) = (4.5, 21.0);
 pub const ECO_HIGH: (f64, f64) = (24.0, 32.0);
+// Nest DHW adjustment range; not negotiated boiler limits.
+pub const DHW_TARGET: (f64, f64) = (40.0, 65.0);
 
 /// What a command does: change a bucket, or nothing more (the outdoor
 /// weather, which is no bucket).
@@ -307,6 +309,16 @@ impl Bridge {
         let now = chrono::Utc::now().timestamp();
         if let Some(bucket) = name.strip_prefix("raw/") {
             return match unmarshal_object(arg.as_bytes()) {
+                // Supply-temperature control is outside this testing release.
+                // Reject raw writes as well as named writes;
+                // otherwise the generic bucket merge would bypass the gate.
+                Ok(Some(f)) if f.contains_key("boiler_supply_temperature")
+                    || f.contains_key("has_boiler_supply_temperature")
+                    || f.contains_key("opentherm_max_supply_temperature")
+                    || f.contains_key("opentherm_max_supply_temperature_control") =>
+                {
+                    Err("OpenTherm supply temperature writes are not enabled".into())
+                }
                 Ok(Some(f)) => Ok(Some((bucket.into(), f))),
                 Ok(None) => Ok(None),
                 Err(_) => Err("expected a JSON object".into()),
@@ -386,6 +398,36 @@ impl Bridge {
             }
 
             "hot_water_schedule" => device(fields! {"hot_water_mode" => if on_off(arg)? { "schedule" } else { "off" }}),
+
+            "radiant_control_enabled" => {
+                let supported = self.store.get(&format!("device.{}", self.serial))
+                    .is_some_and(|d| crate::bridge::true_radiant_supported(&d.value));
+                if !supported { return Err("True Radiant not supported by reported equipment".into()); }
+                device(fields! {"radiant_control_enabled" => on_off(arg)?})
+            }
+
+            "true_radiant_max_duration" => {
+                let supported = self.store.get(&format!("device.{}", self.serial))
+                    .is_some_and(|d| crate::bridge::true_radiant_supported(&d.value)
+                        && crate::bridge::true_radiant_duration(&d.value).is_some());
+                if !supported { return Err("True Radiant maximum duration not reported".into()); }
+                let hours = float(arg).filter(|h| (0.0..=5.0).contains(h) && h.fract() == 0.0)
+                    .ok_or_else(|| "expected a whole number of hours, 0-5".to_string())?;
+                device(fields! {"max_nighttime_preconditioning_seconds" => (hours as u64 * 3600)})
+            }
+
+            "boiler_supply_temperature" | "opentherm_max_supply_temperature" | "opentherm_max_supply_temperature_control" => {
+                Err("OpenTherm supply temperature writes are not enabled".into())
+            }
+
+            "hot_water_temperature" => {
+                let supported = self.store.get(&format!("device.{}", self.serial))
+                    .is_some_and(|d| self.opentherm_enabled(&d.value) && crate::opentherm::dhw_temperature_supported(&d.value));
+                if !supported { return Err("OpenTherm DHW temperature control not reported".into()); }
+                let t = float(arg).filter(|t| (DHW_TARGET.0..=DHW_TARGET.1).contains(t))
+                    .ok_or_else(|| "expected a DHW temperature, 40-65 °C".to_string())?;
+                device(fields! {"hot_water_temperature" => num(t.round())})
+            }
 
             "preset" => {
                 let mode = match arg {
@@ -905,6 +947,38 @@ mod tests {
         assert_eq!(field("hot_water_schedule", "ON", "hot_water_mode"), json!("schedule"));
         assert_eq!(field("hot_water_schedule", "OFF", "hot_water_mode"), json!("off"));
         assert!(b.fields("hot_water_schedule", "maybe").is_err());
+    }
+
+    #[test]
+    fn supply_temperature_commands_fail_closed() {
+        let b = test_bridge();
+        b.store.merge("device.S", &fields! {
+            "heat_link_heat_type" => "opentherm",
+            "boiler_supply_temperature" => 60,
+            "has_boiler_supply_temperature" => true
+        }, 3, 100, true);
+        let before = b.store.get("device.S").unwrap();
+        let (mut changes, _sub) = b.store.subscribe();
+        for (name, arg) in [
+            ("boiler_supply_temperature", "55"),
+            ("opentherm_max_supply_temperature", "55"),
+            ("opentherm_max_supply_temperature_control", "55"),
+            ("raw/device", r#"{"opentherm_max_supply_temperature_control":55}"#),
+            ("raw/device", r#"{"boiler_supply_temperature":55}"#),
+            ("raw/device", r#"{"has_boiler_supply_temperature":false}"#),
+            ("raw/device", r#"{"opentherm_max_supply_temperature":55}"#),
+            ("raw/device", r#"{"boiler_supply_temperature":55,"learning_mode":false}"#),
+            ("raw/phoenix", r#"{"boiler_supply_temperature":55}"#),
+        ] {
+            assert!(b.apply("mqtt", name, arg).is_err(), "{name} {arg}");
+        }
+        let after = b.store.get("device.S").unwrap();
+        assert_eq!(before.revision, after.revision);
+        assert_eq!(before.value, after.value);
+        assert!(changes.try_recv().is_err());
+        // Unrelated raw commands retain their existing behaviour.
+        b.apply("mqtt", "raw/device", r#"{"learning_mode":true}"#).unwrap();
+        assert_eq!(b.store.get("device.S").unwrap().value["learning_mode"], json!(true));
     }
 
     #[test]

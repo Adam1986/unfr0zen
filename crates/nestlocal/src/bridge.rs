@@ -74,6 +74,8 @@ pub struct Bridge {
     pub brightness: Arc<crate::brightness::Watch>,
     /// Whether the unit has outside power (power.rs).
     pub power: Arc<crate::power::Watch>,
+    opentherm: Arc<crate::opentherm::Watch>,
+    opentherm_platform: bool,
     mqtt: OnceLock<mqtt::Client>,
     /// The unit's wakes since nestlocal started (wake.rs).
     wakes: AtomicU64,
@@ -127,6 +129,8 @@ impl Bridge {
             occupancy: Arc::new(Occupancy::default()),
             brightness: Arc::new(crate::brightness::Watch::default()),
             power: Arc::new(crate::power::Watch::default()),
+            opentherm: Arc::new(crate::opentherm::Watch::default()),
+            opentherm_platform: crate::opentherm::supported_platform(nestlocal::device::current().name),
             mqtt: OnceLock::new(),
             wakes: AtomicU64::new(0),
             announced: Mutex::new(None),
@@ -278,6 +282,26 @@ impl Bridge {
         tokio::spawn(self.clone().keep_boost());
         tokio::spawn(connection.run(self.clone()));
     }
+
+    pub(crate) fn opentherm_enabled(&self, dev: &Fields) -> bool {
+        self.opentherm_platform && crate::opentherm::enabled(dev)
+    }
+
+    /// Read the OpenTherm log without changing nlclient or its settings.
+    pub fn watch_opentherm(self: &Arc<Self>, settings: std::path::PathBuf) {
+        if !self.opentherm_platform { return; }
+        let bridge = Arc::downgrade(self);
+        let runtime = tokio::runtime::Handle::current();
+        crate::opentherm::watch(self.opentherm.clone(), crate::occupancy::EVENT_LOG.into(), settings, move || {
+            let bridge = bridge.clone();
+            runtime.spawn(async move {
+                if let Some(bridge) = bridge.upgrade() {
+                    bridge.publish_state();
+                }
+            });
+        });
+    }
+
 
     /// Asks Home Assistant for the time (its time automation); the answer
     /// comes to <base>/set/time.
@@ -586,6 +610,13 @@ impl Bridge {
         shown.insert("mqtt_reconnects".into(), reconnects.into());
         shown.insert("mqtt_last_disconnect".into(), last_end.map_or(Value::Null, Value::from));
         shown.insert("wakes".into(), self.wakes.load(Ordering::Relaxed).into());
+        if self.opentherm_enabled(dev) {
+            shown.extend(self.opentherm.shown());
+            if crate::opentherm::dhw_temperature_supported(dev) {
+                shown.insert("hot_water_temperature".into(), dev.get("hot_water_temperature")
+                    .filter(|v| v.as_f64().is_some_and(|t| t.is_finite())).cloned().unwrap_or(Value::Null));
+            }
+        }
         shown
     }
 
@@ -610,6 +641,14 @@ impl Bridge {
             "sw_version" => dev.get("current_version").cloned().unwrap_or(Value::Null),
             "serial_number" => self.serial.clone(),
         };
+        // A logical boiler device, not another physical thermostat. Keep the
+        // discovery topics, default entity IDs and unique IDs on the old root.
+        let boiler_device = fields! {
+            "identifiers" => vec![format!("{id}_opentherm")],
+            "name" => format!("{} – OpenTherm", device["name"].as_str().unwrap_or("Nest Thermostat")),
+            "model" => "OpenTherm boiler",
+            "via_device" => id.clone(),
+        };
         let st = format!("{}/state", self.base);
         let set = format!("{}/set/", self.base);
         let mut configs = BTreeMap::new(); // discovery topic -> config
@@ -618,7 +657,11 @@ impl Bridge {
                 "name" => if name.is_empty() { Value::Null } else { name.into() }, // null: the device's own name
                 "unique_id" => format!("{id}_{key}"),
                 "default_entity_id" => format!("{component}.{root}_{key}"),
-                "device" => Value::Object(device.clone()),
+                // Boiler telemetry and Pro Setup limit share the linked device.
+                // The user-facing DHW target stays with the main thermostat controls.
+                "device" => Value::Object(if key.starts_with("opentherm_") {
+                    boiler_device.clone()
+                } else { device.clone() }),
                 "availability_topic" => format!("{}/availability", self.base),
                 "state_topic" => st.clone(),
                 // Commands at QoS 1, which the broker queues for the unit's
@@ -801,7 +844,11 @@ impl Bridge {
         binary("leaf", "Leaf", "", fields! {"icon" => "mdi:leaf"});
         binary("occupancy", "Occupancy", "occupancy", Fields::new());
         binary("external_power", "External power", "plug", fields! {"entity_category" => "diagnostic"});
-        binary("preconditioning_active", "Early-On active", "", fields! {"icon" => "mdi:clock-fast"});
+        let radiant = true_radiant_supported(dev);
+        let preheating_name = if radiant {
+            if can_cool { "Preconditioning Active" } else { "Preheating Active" }
+        } else { "Early-On Active" };
+        binary("preconditioning_active", preheating_name, "", fields! {"icon" => "mdi:clock-fast"});
         binary("sunlight_correction_active", "Sunblock active", "", fields! {"icon" => "mdi:weather-sunny"});
         binary("hvac_safety_shutoff_active", "Safety shutoff", "problem", fields! {"entity_category" => "diagnostic"});
         if truthy(dev.get("has_air_filter")) {
@@ -863,7 +910,24 @@ impl Bridge {
         sw(&mut add, "learning_mode", "Auto-Schedule", "mdi:school");
         sw(&mut add, "auto_away_enable", "Home/Away Assist", "mdi:home-account");
         sw(&mut add, "sunlight_correction_enabled", "Sunblock", "mdi:weather-sunny");
-        sw(&mut add, "preconditioning_enabled", "Early-On", "mdi:clock-fast");
+        // A radiant-only heating system uses a different native setting.
+        // Keep Early-On for cooling on mixed systems and for non-radiant equipment.
+        if !radiant || can_cool {
+            sw(&mut add, "preconditioning_enabled", "Early-On", "mdi:clock-fast");
+        }
+        if radiant {
+            sw(&mut add, "radiant_control_enabled", "True Radiant", "mdi:radiator");
+            if true_radiant_duration(dev).is_some() {
+                add("number", "true_radiant_max_duration", "True Radiant Max Duration", fields! {
+                    "value_template" => tmpl("true_radiant_max_duration"),
+                    "command_topic" => format!("{set}true_radiant_max_duration"),
+                    "min" => 0, "max" => 5, "step" => 1,
+                    "unit_of_measurement" => "h", "device_class" => "duration",
+                    "entity_category" => "config", "mode" => "slider",
+                    "icon" => "mdi:clock-outline",
+                });
+            }
+        }
         if truthy(dev.get("has_hot_water_control")) {
             add(
                 "switch",
@@ -1096,6 +1160,70 @@ impl Bridge {
             );
         }
 
+        if self.opentherm_enabled(dev) {
+            // A missing or stale measurement is unavailable, not zero or OFF.
+            let available = |key: &str| fields! {
+                "availability_topic" => Value::Null,
+                "availability_mode" => "all",
+                "availability" => serde_json::json!([
+                    {"topic": format!("{}/availability", self.base)},
+                    {"topic": st.clone(), "value_template": format!("{{{{ 'online' if value_json.{key} is defined and value_json.{key} is not none else 'offline' }}}}")}
+                ]),
+            };
+            // Advertise optional measurements only after observing numeric
+            // evidence, including legitimate zero values. Availability still
+            // reflects the current sample, not the persisted capability.
+            for (key, name, unit, class) in crate::opentherm::NUMBERS {
+                if !self.opentherm.measurement_supported(key) { continue; }
+                sensor(&mut add, key, name, unit, class, available(key));
+            }
+            if crate::opentherm::dhw_temperature_supported(dev) {
+                let mut c = available("hot_water_temperature");
+                c.extend(fields! {
+                    "value_template" => tmpl("hot_water_temperature"),
+                    "command_topic" => format!("{set}hot_water_temperature"),
+                    "min" => num(crate::commands::DHW_TARGET.0),
+                    "max" => num(crate::commands::DHW_TARGET.1),
+                    "step" => 1,
+                    "unit_of_measurement" => "°C",
+                    "device_class" => "temperature",
+                    "mode" => "slider",
+                });
+                add("number", "hot_water_temperature", "DHW Target Temperature", c);
+            }
+            // Optional graph series share the original sample, never substitute zero.
+            let dhw_capable = crate::opentherm::dhw_temperature_supported(dev)
+                || truthy(dev.get("has_hot_water_control"))
+                || self.opentherm.dhw_seen();
+            for (i, (key, name)) in crate::opentherm::GRAPH_NUMBERS.iter().enumerate() {
+                if (i == 1 && !dhw_capable) || (i == 3 && !self.opentherm.combined_seen()) { continue; }
+                let mut c = available(key);
+                c.insert("enabled_by_default".into(), false.into());
+                c.insert("entity_category".into(), "diagnostic".into());
+                sensor(&mut add, key, name, "°C", "temperature", c);
+            }
+            for (key, name, class) in crate::opentherm::FLAGS {
+                if key == "opentherm_dhw_active" && !dhw_capable { continue; }
+                let mut c = available(key);
+                c.extend(fields! {"value_template" => on_off(key), "device_class" => class});
+                add("binary_sensor", key, name, c);
+            }
+            for (key, name) in crate::opentherm::CODES {
+                if !self.opentherm.measurement_supported(key) { continue; }
+                let mut c = available(key);
+                c.extend(fields! {"value_template" => tmpl(key), "entity_category" => "diagnostic"});
+                if key == "opentherm_diagnostic_code" {
+                    c.insert("enabled_by_default".into(), false.into());
+                }
+                add("sensor", key, name, c);
+            }
+            for (key, name) in crate::opentherm::TIMES {
+                let mut c = available(key);
+                c.extend(fields! {"value_template" => tmpl(key), "device_class" => "timestamp", "entity_category" => "diagnostic", "enabled_by_default" => false});
+                add("sensor", key, name, c);
+            }
+        }
+
         if rename {
             self.rename(configs.into_keys(), root);
             return;
@@ -1103,10 +1231,42 @@ impl Bridge {
         // Publish what changed; remove what the equipment no longer offers.
         let old = self.announced.lock().unwrap().replace(configs.clone()).unwrap_or_default();
         if old.is_empty() {
+            // Clear obsolete retained discovery after an upgrade or equipment change.
+            // In particular, the previous versions always announced Early-On.
+            for (component, key) in [("switch", "preconditioning_enabled"),
+                ("switch", "radiant_control_enabled"), ("number", "true_radiant_max_duration"),
+                ("sensor", "next_scheduled_setpoint"), ("sensor", "next_scheduled_temperature"),
+                ("sensor", "predicted_heating_start"), ("sensor", "predicted_preheating_duration"),
+                ("sensor", "opentherm_max_supply_temperature"), ("number", "opentherm_max_supply_temperature_control"),
+                ("sensor", "opentherm_supply_write_status"), ("sensor", "opentherm_supply_write_ready_reason")] {
+                let topic = format!("{}/{component}/{id}/{key}/config", self.discovery);
+                if !configs.contains_key(&topic) { self.publish(&topic, true, b""); }
+            }
             // Only the numeric boost entity owns this setting.
             for component in ["select", "switch"] {
                 self.publish(&format!("{}/{component}/{id}/hot_water_boost/config", self.discovery), true, b"");
             }
+        }
+        // Earlier OpenTherm versions unconditionally announced optional
+        // measurements. Clear only their exact retained discovery topics
+        // after scanning the log and loading any previously learned support.
+        // Keep the optional graph entities already chosen by existing users.
+        if connected && self.opentherm_enabled(dev) && self.opentherm.discovery_ready()
+            && (old.is_empty() || !self.opentherm.cleanup_done()) {
+            let mut queued = true;
+            for (component, key) in [
+                ("sensor", "opentherm_return_temperature"),
+                ("sensor", "opentherm_water_pressure"),
+                ("sensor", "opentherm_diagnostic_code"),
+                ("sensor", "opentherm_dhw_temperature"),
+                ("binary_sensor", "opentherm_dhw_active"),
+            ] {
+                let topic = format!("{}/{component}/{id}/{key}/config", self.discovery);
+                if !configs.contains_key(&topic) {
+                    queued &= self.mqtt.get().is_some_and(|c| c.publish(&topic, b"", 1, true));
+                }
+            }
+            if queued { self.opentherm.mark_cleanup_done(); }
         }
         for topic in old.keys().filter(|t| !configs.contains_key(*t)) {
             self.publish(topic, true, b"");
@@ -1161,6 +1321,7 @@ impl mqtt::Handler for Bridge {
     fn message(&self, topic: &str, payload: &[u8]) {
         Bridge::message(self, topic, payload);
     }
+
 }
 
 /// Convenience presets for the native Matter select, in minutes.
@@ -1301,6 +1462,22 @@ fn rfc3339(t: f64) -> Value {
         .map_or(Value::Null, |t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string().into())
 }
 
+/// True Radiant is selected by equipment, not by whether it is currently on.
+/// Only offer the control when the native device reports its actual boolean.
+pub(crate) fn true_radiant_supported(dev: &Fields) -> bool {
+    dev.get("radiant_control_enabled").and_then(Value::as_bool).is_some()
+        && (matches!(dev.get("heater_delivery").and_then(Value::as_str),
+            Some("radiator" | "in-floor-radiant"))
+            || dev.get("heat_link_heat_type").and_then(Value::as_str) == Some("opentherm"))
+}
+
+/// Native menu uses integer hours 0–5, stored in seconds.
+pub(crate) fn true_radiant_duration(dev: &Fields) -> Option<u64> {
+    let seconds = dev.get("max_nighttime_preconditioning_seconds")?.as_f64()?;
+    let hours = seconds / 3600.0;
+    ((0.0..=5.0).contains(&hours) && hours.fract() == 0.0).then_some(hours as u64)
+}
+
 /// What the entities show, from the device and shared buckets.
 pub fn state(dev: &Fields, sh: &Fields) -> Fields {
     let now = chrono::Utc::now().timestamp() as f64;
@@ -1412,6 +1589,10 @@ pub fn state(dev: &Fields, sh: &Fields) -> Fields {
         "heatpump_ready",
     ] {
         s.insert(k.into(), truthy(dev.get(k)).into());
+    }
+    if true_radiant_supported(dev) {
+        s.insert("radiant_control_enabled".into(), dev["radiant_control_enabled"].clone());
+        s.insert("true_radiant_max_duration".into(), true_radiant_duration(dev).map_or(Value::Null, Value::from));
     }
     s.insert("screen_timeout".into(), crate::screen::seconds(dev).into());
     s.insert("screen_always_on".into(), crate::screen::always_on(dev).into());
@@ -1646,6 +1827,200 @@ pub mod tests {
             "Home Assistant shows it in its own unit"
         );
         assert_eq!(eco["step"], json!(1), "Home Assistant takes the step in its own unit");
+    }
+
+    #[test]
+    fn true_radiant_discovery_and_commands_follow_equipment() {
+        let b = test_bridge();
+        let early = "homeassistant/switch/nestlocal_s/preconditioning_enabled/config";
+        let radiant = "homeassistant/switch/nestlocal_s/radiant_control_enabled/config";
+        let duration = "homeassistant/number/nestlocal_s/true_radiant_max_duration/config";
+        let sh = obj(json!({"can_heat":true,"can_cool":false}));
+        for delivery in ["radiator", "in-floor-radiant"] {
+            let dev = obj(json!({"heater_delivery":delivery,"heat_link_heat_type":"onoff",
+                "radiant_control_enabled":false,"preconditioning_enabled":true,
+                "max_nighttime_preconditioning_seconds":3600}));
+            b.announce(&dev,&sh);
+            let configs = b.announced.lock().unwrap().clone().unwrap();
+            assert!(!configs.contains_key(early));
+            let c: Value = serde_json::from_str(&configs[radiant]).unwrap();
+            assert_eq!(c["name"], json!("True Radiant"));
+            assert_eq!(c["device"]["identifiers"], json!(["nestlocal_s"]));
+            let c: Value = serde_json::from_str(&configs[duration]).unwrap();
+            assert_eq!((c["min"].clone(),c["max"].clone(),c["step"].clone()),(json!(0),json!(5),json!(1)));
+            assert_eq!(b.shown(&dev,&sh)["true_radiant_max_duration"],json!(1));
+            assert_eq!(b.shown(&dev,&sh)["radiant_control_enabled"],json!(false));
+            b.store.merge("device.S",&dev,0,0,true);
+            let (bucket, fields) = b.fields("radiant_control_enabled","ON").unwrap().unwrap();
+            assert_eq!(bucket,"device");
+            assert_eq!(fields["radiant_control_enabled"],json!(true));
+            assert_eq!(fields.len(),1);
+            for h in 0..=5 {
+                let (_, fields) = b.fields("true_radiant_max_duration",&h.to_string()).unwrap().unwrap();
+                assert_eq!(fields["max_nighttime_preconditioning_seconds"],json!(h*3600));
+            }
+            for invalid in ["-1","6","1.5","NaN","inf","3600"] {
+                assert!(b.fields("true_radiant_max_duration",invalid).is_err());
+            }
+            b.announce(&dev,&obj(json!({"can_heat":true,"can_cool":true})));
+            let configs = b.announced.lock().unwrap().clone().unwrap();
+            assert!(configs.contains_key(early) && configs.contains_key(radiant));
+        }
+        let forced = obj(json!({"heater_delivery":"forced-air","heat_link_heat_type":"onoff",
+            "radiant_control_enabled":false,"max_nighttime_preconditioning_seconds":3600}));
+        b.announce(&forced,&sh);
+        let configs = b.announced.lock().unwrap().clone().unwrap();
+        assert!(configs.contains_key(early));
+        assert!(!configs.contains_key(radiant) && !configs.contains_key(duration));
+        b.store.merge("device.S",&forced,0,0,true);
+        assert!(b.fields("radiant_control_enabled","ON").is_err());
+        assert!(b.fields("true_radiant_max_duration","1").is_err());
+        let ot = obj(json!({"heat_link_heat_type":"opentherm","radiant_control_enabled":true}));
+        b.announce(&ot,&sh);
+        let configs = b.announced.lock().unwrap().clone().unwrap();
+        assert!(configs.contains_key(radiant) && !configs.contains_key(duration));
+        assert!(!configs.contains_key(early));
+    }
+
+    #[test]
+    fn opentherm_discovery_is_gated_and_missing_readings_are_unavailable() {
+        let b = test_bridge();
+        let sh = obj(json!({"can_heat": true}));
+        let flow = "homeassistant/sensor/nestlocal_s/opentherm_flow_temperature/config";
+        let burner = "homeassistant/binary_sensor/nestlocal_s/opentherm_source_on/config";
+        let max = "homeassistant/sensor/nestlocal_s/opentherm_max_supply_temperature/config";
+        let dev = obj(json!({"heat_link_heat_type": "opentherm"}));
+        b.announce(&dev, &sh);
+        let configs = b.announced.lock().unwrap().clone().unwrap();
+        let config: Value = serde_json::from_str(&configs[burner]).unwrap();
+        assert_eq!(config["availability_mode"], json!("all"));
+        assert!(config.get("availability_topic").is_none());
+        assert!(config["availability"][1]["value_template"].as_str().unwrap().contains("is not none"));
+        assert!(configs.contains_key(flow));
+        assert!(!configs.contains_key("homeassistant/number/nestlocal_s/opentherm_max_supply_temperature_control/config"));
+        assert_eq!(config["name"], json!("Burner Active"));
+        assert_eq!(config["device"]["identifiers"], json!(["nestlocal_s_opentherm"]));
+        assert_eq!(config["device"]["via_device"], json!("nestlocal_s"));
+        assert_eq!(config["unique_id"], json!("nestlocal_s_opentherm_source_on"));
+        assert_eq!(config["default_entity_id"], json!("binary_sensor.nestlocal_s_opentherm_source_on"));
+        let flow_config: Value = serde_json::from_str(&configs[flow]).unwrap();
+        assert_eq!(flow_config["device"], config["device"]);
+        let ch: Value = serde_json::from_str(&configs["homeassistant/binary_sensor/nestlocal_s/opentherm_ch_active/config"]).unwrap();
+        assert!(ch.get("enabled_by_default").is_none());
+        assert!(ch.get("entity_category").is_none());
+        assert_eq!(ch["unique_id"], json!("nestlocal_s_opentherm_ch_active"));
+        for (key, name) in [("opentherm_diagnostics_timestamp", "Boiler Diagnostics Last Measured"),
+            ("opentherm_control_timestamp", "Requested Supply Temperature Last Calculated")] {
+            let topic = format!("homeassistant/sensor/nestlocal_s/{key}/config");
+            let c: Value = serde_json::from_str(&configs[&topic]).unwrap();
+            assert_eq!(c["name"], json!(name));
+            assert_eq!(c["enabled_by_default"], json!(false));
+            assert_eq!(c["entity_category"], json!("diagnostic"));
+            assert_eq!(c["unique_id"], json!(format!("nestlocal_s_{key}")));
+        }
+        assert!(!configs.contains_key("homeassistant/sensor/nestlocal_s/opentherm_dhw_primary_flow_temperature/config"));
+        assert!(!configs.contains_key(max));
+        assert_eq!(b.shown(&dev, &sh)["opentherm_source_on"], Value::Null);
+        let dev = obj(json!({"heat_link_heat_type": "onoff"}));
+        b.announce(&dev, &sh);
+        assert!(!b.announced.lock().unwrap().as_ref().unwrap().contains_key(flow));
+        assert!(!b.shown(&dev, &sh).contains_key("opentherm_source_on"));
+    }
+
+    #[test]
+    fn opentherm_optional_discovery_follows_evidence_and_preserves_ids() {
+        let b = test_bridge();
+        let dev = obj(json!({"heat_link_heat_type": "opentherm"}));
+        let sh = obj(json!({"can_heat": true}));
+        let optional = [
+            ("sensor", "opentherm_return_temperature"),
+            ("sensor", "opentherm_water_pressure"),
+            ("sensor", "opentherm_diagnostic_code"),
+            ("sensor", "opentherm_dhw_temperature"),
+            ("binary_sensor", "opentherm_dhw_active"),
+        ];
+        b.announce(&dev, &sh);
+        let configs = b.announced.lock().unwrap().clone().unwrap();
+        for (component, key) in optional {
+            assert!(!configs.contains_key(&format!("homeassistant/{component}/nestlocal_s/{key}/config")));
+        }
+        let observed = obj(json!({
+            "opentherm_return_temperature": 40.5,
+            "opentherm_water_pressure": 0,
+            "opentherm_diagnostic_code": 0,
+            "opentherm_dhw_temperature": 45,
+            "opentherm_dhw_active": true,
+            "opentherm_ch_active": true
+        }));
+        b.opentherm.learn_capabilities(crate::opentherm::capability_bits(&observed));
+        b.announce(&dev, &sh);
+        let configs = b.announced.lock().unwrap().clone().unwrap();
+        for (component, key) in optional {
+            let topic = format!("homeassistant/{component}/nestlocal_s/{key}/config");
+            let c: Value = serde_json::from_str(&configs[&topic]).unwrap();
+            assert_eq!(c["unique_id"], json!(format!("nestlocal_s_{key}")));
+            assert_eq!(c["availability_mode"], json!("all"));
+            assert!(c["availability"][1]["value_template"].as_str().unwrap().contains("is not none"));
+            if key == "opentherm_diagnostic_code" {
+                assert_eq!(c["entity_category"], json!("diagnostic"));
+                assert_eq!(c["enabled_by_default"], json!(false));
+            } else {
+                assert!(c.get("entity_category").is_none());
+                assert!(c.get("enabled_by_default").is_none());
+            }
+        }
+        let combined = "homeassistant/sensor/nestlocal_s/opentherm_combined_flow_temperature/config";
+        let c: Value = serde_json::from_str(&configs[combined]).unwrap();
+        assert_eq!(c["name"], json!("Boiler Flow Temperature (CH + DHW)"));
+        assert_eq!(c["enabled_by_default"], json!(false));
+        // Missing data must not remove discovered capabilities.
+        b.opentherm.learn_capabilities(crate::opentherm::capability_bits(&Fields::new()));
+        b.announce(&dev, &sh);
+        assert_eq!(*b.announced.lock().unwrap(), Some(configs));
+        assert_eq!(b.shown(&dev, &sh)["opentherm_water_pressure"], Value::Null);
+    }
+
+    #[test]
+    fn opentherm_dhw_target_discovery_and_command() {
+        let b = test_bridge();
+        let sh = obj(json!({"can_heat": true}));
+        let dev = obj(json!({"heat_link_heat_type": "opentherm", "boiler_type": "combi", "has_hot_water_temperature": true, "has_hot_water_control": false, "hot_water_temperature": 52}));
+        let topic = "homeassistant/number/nestlocal_s/hot_water_temperature/config";
+        let optional = "homeassistant/sensor/nestlocal_s/opentherm_water_pressure/config";
+        b.announce(&dev, &sh);
+        let configs = b.announced.lock().unwrap().clone().unwrap();
+        let config: Value = serde_json::from_str(&configs[topic]).unwrap();
+        assert_eq!(config["command_topic"], json!("nestlocal/S/set/hot_water_temperature"));
+        assert_eq!(config["device"]["identifiers"], json!(["nestlocal_s"]));
+        assert!(config.get("entity_category").is_none());
+        assert_eq!(config["unique_id"], json!("nestlocal_s_hot_water_temperature"));
+        assert_eq!(config["min"].as_f64(), Some(40.0));
+        assert_eq!(config["max"].as_f64(), Some(65.0));
+        assert_eq!(config["mode"], json!("slider"));
+        let graph = "homeassistant/sensor/nestlocal_s/opentherm_dhw_primary_flow_temperature/config";
+        let graph_config: Value = serde_json::from_str(&configs[graph]).unwrap();
+        assert_eq!(graph_config["enabled_by_default"], json!(false));
+        assert_eq!(graph_config["device"]["identifiers"], json!(["nestlocal_s_opentherm"]));
+        assert!(!configs.contains_key("homeassistant/sensor/nestlocal_s/opentherm_combined_flow_temperature/config"));
+        assert!(!configs.contains_key(optional));
+        assert_eq!(graph_config["name"], json!("Boiler Flow Temperature (DHW)"));
+        assert_eq!(b.shown(&dev, &sh)["hot_water_temperature"], json!(52));
+        assert!(b.fields("hot_water_temperature", "51").is_err());
+        b.store.merge("device.S", &dev, 0, 0, true);
+        assert!(b.fields("hot_water_temperature", "39").is_err());
+        assert!(b.fields("hot_water_temperature", "66").is_err());
+        for (arg, expected) in [("40", 40.0), ("61", 61.0), ("65", 65.0)] {
+            let (bucket, fields) = b.fields("hot_water_temperature", arg).unwrap().unwrap();
+            assert_eq!(bucket, "device");
+            assert_eq!(fields["hot_water_temperature"].as_f64(), Some(expected));
+        }
+        assert!(b.fields("hot_water_temperature", "NaN").is_err());
+        let (bucket, fields) = b.fields("hot_water_temperature", "51").unwrap().unwrap();
+        assert_eq!(bucket, "device");
+        assert_eq!(fields["hot_water_temperature"].as_f64(), Some(51.0));
+        let unsupported = obj(json!({"heat_link_heat_type": "opentherm", "boiler_type": "combi", "has_hot_water_temperature": false}));
+        b.announce(&unsupported, &sh);
+        assert!(!b.announced.lock().unwrap().as_ref().unwrap().contains_key(topic));
     }
 
     #[test]
