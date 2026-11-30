@@ -80,6 +80,7 @@ def main():
         warnings.simplefilter("error", getpass.GetPassWarning)
         password = getpass.getpass("Nest root SSH password (Enter for SSH keys): ")
     try:
+        print("A successful operation will reboot the thermostat automatically.")
         print("Wake the Nest by pressing its ring (do not change the setpoint).")
         input("Press Enter when it is awake; deployment will connect immediately: ")
         try:

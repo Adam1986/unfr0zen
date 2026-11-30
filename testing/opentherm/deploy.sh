@@ -63,6 +63,7 @@ confirm=DEPLOY
 printf 'Type %s to %s on %s: ' "$confirm" "$operation" "$host"
 read -r answer
 [ "$answer" = "$confirm" ] || exit 1
+echo 'A successful operation will reboot the thermostat automatically.'
 echo 'Wake the Nest by pressing its ring (do not change the setpoint).'
 printf 'Press Enter when it is awake; enter the SSH password promptly if requested: '
 read -r answer

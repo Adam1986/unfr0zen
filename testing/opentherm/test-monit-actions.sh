@@ -48,3 +48,30 @@ if monit_action stop nestlocal; then exit 1; fi
 [ "$(cat "$tmp/calls")" = 60 ]
 [ "$(cat "$tmp/state")" = Running ]
 echo 'Monit busy retry and bounded failure tests passed'
+# Test the reboot handoff using fake reboot/sleep/sync binaries.
+mkdir "$tmp/bin"
+for cmd in sleep sync; do
+    printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/$cmd"
+done
+printf '#!/bin/sh\n/bin/sleep 1\n' > "$tmp/bin/sleep"
+cat > "$tmp/bin/reboot" <<'EOF'
+#!/bin/sh
+echo MOCK_REBOOT
+EOF
+chmod +x "$tmp/bin/"*
+PATH="$tmp/bin:$PATH"
+export PATH
+base=$tmp
+mode=normal
+echo 3 > "$tmp/calls"
+sleep_restore=1
+schedule_reboot
+[ "$sleep_restore" = 0 ]
+wait "$reboot_pid"
+grep -q MOCK_REBOOT "$base/opentherm-reboot.log"
+# No reboot if restoring sleep fails.
+mode=fatal
+sleep_restore=1
+if schedule_reboot; then exit 1; fi
+[ "$sleep_restore" = 1 ]
+echo 'Verified reboot handoff and failure guard passed'

@@ -60,6 +60,7 @@ $info.UseShellExecute = $false
 $info.RedirectStandardInput = $true
 $confirm = if ($Rollback) { 'ROLLBACK' } else { 'DEPLOY' }
 if ((Read-Host "Type $confirm to $operation on $NestIP") -cne $confirm) { return }
+Write-Host 'A successful operation will reboot the thermostat automatically.'
 Write-Host 'Wake the Nest by pressing its ring (do not change the setpoint).'
 [void](Read-Host 'Press Enter when it is awake; enter the SSH password promptly if requested')
 $p = [Diagnostics.Process]::Start($info)

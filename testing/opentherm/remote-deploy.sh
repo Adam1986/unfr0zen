@@ -76,6 +76,28 @@ restore_sleep() {
     echo "WARNING: run monit start nlsleepd manually after checking deployment status" >&2
     return 1
 }
+# A successful command means reboot has been scheduled, not that boot
+# or integration reconnection has already completed.
+schedule_reboot() {
+    reboot_log=$base/opentherm-reboot.log
+    echo "Scheduling normal thermostat reboot"
+    # Restore monitoring before reboot (Monit may persist its state).
+    # Keep cleanup armed until the reboot worker has been launched.
+    restore_sleep || return 1
+    sleep_restore=0
+    # Delay only to let the SSH command return its exit status. Never use -f.
+    nohup sh -c '
+        sleep 3
+        sync
+        if ! reboot; then
+            echo "Automatic reboot failed; restart the thermostat manually." >&2
+            exit 1
+        fi
+    ' </dev/null >"$reboot_log" 2>&1 &
+    reboot_pid=$!
+    kill -0 "$reboot_pid" 2>/dev/null || return 1
+    echo "Reboot scheduled; SSH will disconnect. Verify normal operation after boot."
+}
 cleanup() {
     rc=$?
     trap - 0 HUP INT TERM
@@ -107,13 +129,16 @@ cleanup() {
         rc=1
     fi
     restore_sleep || rc=1
+    if [ "$rc" -ne 0 ]; then
+        echo "Check thermostat operation and MQTT/Matter wake after recovery; a normal restart may be needed." >&2
+    fi
     if [ "$locked" = 1 ]; then rmdir "$lock" || rc=1; fi
     exit "$rc"
 }
 trap cleanup 0
 trap 'exit 1' HUP INT TERM
 [ "$(id -u)" = 0 ] || die "root required"
-for tool in sha256sum awk monit readlink mktemp pidof grep; do command -v "$tool" >/dev/null || die "missing $tool"; done
+for tool in sha256sum awk monit readlink mktemp pidof grep nohup reboot; do command -v "$tool" >/dev/null || die "missing $tool"; done
 [ "$(uname -m)" = armv7l ] || die "ARMv7 required"
 [ -e /sys/bus/platform/devices/0.sensor-mcu-gpios/detect#/value ] || die "Gen 3 hardware not confirmed"
 [ -x "$target" ] && [ ! -L "$target" ] || die "expected Gen 3 scratch installation"
@@ -147,7 +172,8 @@ verify_backup() {
 }
 if [ "$operation" = rollback ] && [ "$original" = "$stock" ]; then
     healthy "$stock" || die "official daemon not healthy"
-    echo "SUCCESS: official daemon already running; no changes required"
+    echo "Official daemon already running; no binary changes required"
+    schedule_reboot || die "could not schedule reboot; restart thermostat manually"
     exit 0
 fi
 stage=$(mktemp -d "$base/opentherm-stage.XXXXXX")
@@ -197,9 +223,13 @@ monit_action start nestlocal || die "could not start daemon"
 healthy "$expected" || die "daemon failed health check"
 [ "$(hash /nestlabs/sbin/nlclient)" = "$native" ] || die "unexpected native binary change"
 stopping=0
-echo "SUCCESS: $operation; daemon SHA256 $expected"
+echo "VERIFIED: $operation; daemon SHA256 $expected"
 if [ "$operation" = rollback ]; then
     echo "Official daemon restored. Official updates are available again if the original installation supports them."
 fi
-echo "Backup retained at $backup; no reboot required."
-monit summary
+echo "Backup retained at $backup"
+# The candidate is verified. Do not undo a good binary solely because a
+# reboot request fails; report that a manual restart is needed instead.
+sync
+schedule_reboot || die "daemon verified but reboot could not be scheduled; check Monit and restart manually"
+echo "SUCCESS: $operation verified; reboot pending"
