@@ -7,6 +7,7 @@ backup=$base/opentherm-public-backup
 stage=
 stopping=0
 swapped=0
+sleep_restore=0
 hash() { sha256sum "$1" | awk '{print $1}'; }
 running() {
     p=$(cat /var/run/nestlocal.pid 2>/dev/null || true)
@@ -25,6 +26,19 @@ healthy() {
     done
     return 1
 }
+restore_sleep() {
+    [ "$sleep_restore" = 1 ] || return 0
+    echo "Restoring normal sleep (nlsleepd)"
+    n=0
+    while [ "$n" -lt 10 ]; do
+        if monit start nlsleepd; then
+            return 0
+        fi
+        n=$((n+1)); sleep 1
+    done
+    echo "WARNING: run monit start nlsleepd manually after checking deployment status" >&2
+    return 1
+}
 cleanup() {
     rc=$?
     trap - 0 HUP INT TERM
@@ -34,21 +48,24 @@ cleanup() {
         if [ "$swapped" = 1 ]; then
             if ! cp -p "$stage/previous" "$stage/restore" || ! mv -f "$stage/restore" "$target"; then
                 echo "ROLLBACK FAILED: preserved copy at $stage/previous" >&2
-                monit start nlsleepd || true
+                restore_sleep || true
                 exit 1
             fi
         fi
         monit start nestlocal || true
         healthy "$original" || echo "WARNING: check nestlocal manually" >&2
     fi
-    [ -z "$stage" ] || rm -rf "$stage"
-    monit start nlsleepd || echo "WARNING: run monit start nlsleepd manually" >&2
+    if [ -n "$stage" ] && ! rm -rf "$stage"; then
+        echo "WARNING: could not remove staging directory $stage" >&2
+        rc=1
+    fi
+    restore_sleep || rc=1
     exit "$rc"
 }
 trap cleanup 0
 trap 'exit 1' HUP INT TERM
 [ "$(id -u)" = 0 ] || die "root required"
-for tool in sha256sum awk monit readlink mktemp; do command -v "$tool" >/dev/null || die "missing $tool"; done
+for tool in sha256sum awk monit readlink mktemp pidof grep; do command -v "$tool" >/dev/null || die "missing $tool"; done
 [ "$(uname -m)" = armv7l ] || die "ARMv7 required"
 [ -e /sys/bus/platform/devices/0.sensor-mcu-gpios/detect#/value ] || die "Gen 3 hardware not confirmed"
 [ -x "$target" ] && [ ! -L "$target" ] || die "expected Gen 3 scratch installation"
@@ -56,6 +73,20 @@ for tool in sha256sum awk monit readlink mktemp; do command -v "$tool" >/dev/nul
 version=$(cat /etc/unfr0zen/version)
 case "$version" in "unfr0zen v0.6.1"|v0.6.1) ;; *) die "Requires official Unfr0zen v0.6.1, found $version";; esac
 [ -x /nestlabs/sbin/nlclient ] || die "nlclient missing"
+# Arm cleanup before requesting the stop; Monit actions are asynchronous.
+echo "Temporarily stopping sleep (nlsleepd)"
+sleep_restore=1
+monit stop nlsleepd || die "could not request sleep stop"
+n=0
+while :; do
+    if monit summary | grep -q "Process 'nlsleepd' *Not monitored" && ! pidof nlsleepd >/dev/null 2>&1; then
+        break
+    fi
+    n=$((n+1))
+    [ "$n" -lt 60 ] || die "sleep service did not stop"
+    sleep 1
+done
+echo "Sleep service stopped; continuing deployment"
 native=$(hash /nestlabs/sbin/nlclient)
 original=$(hash "$target")
 stock=$(awk '$2 == "bin/nestlocal" {print $1}' "$base/manifest")

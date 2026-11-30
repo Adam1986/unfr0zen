@@ -16,10 +16,19 @@ if [ "$operation" = install ]; then
 else
     payload=/dev/null
 fi
-echo "SSH to the Nest first and run: monit stop nlsleepd"
-printf 'Type DEPLOY to %s on %s: ' "$operation" "$host"
-read answer
-[ "$answer" = DEPLOY ] || exit 1
+command -v ssh >/dev/null || { echo 'OpenSSH client required' >&2; exit 1; }
 remote="operation=$operation; expected=$expected
 $(cat remote-deploy.sh)"
-ssh -T "root@$host" "$remote" < "$payload"
+printf 'Type DEPLOY to %s on %s: ' "$operation" "$host"
+read -r answer
+[ "$answer" = DEPLOY ] || exit 1
+echo 'Wake the Nest by pressing its ring (do not change the setpoint).'
+printf 'Press Enter when it is awake; enter the SSH password promptly if requested: '
+read -r answer
+if ssh -T -o ConnectTimeout=15 -o ConnectionAttempts=3 "root@$host" "$remote" < "$payload"; then
+    exit 0
+else
+    rc=$?
+    echo 'SSH deployment failed; wake the Nest, reconnect and check Monit/sleep. Do not retry until the previous deployment has finished.' >&2
+    exit "$rc"
+fi
