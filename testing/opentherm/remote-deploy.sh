@@ -28,16 +28,51 @@ healthy() {
     done
     return 1
 }
+# Monit actions are asynchronous and serialized globally.
+monit_action() {
+    action=$1
+    service=$2
+    attempt=0
+    while [ "$attempt" -lt 60 ]; do
+        if message=$(monit "$action" "$service" 2>&1); then
+            [ -z "$message" ] || printf '%s\n' "$message"
+            return 0
+        fi
+        case "$message" in
+            *"Other action already in progress"*)
+                if [ "$attempt" = 0 ]; then
+                    echo "Monit busy; waiting to $action $service"
+                fi
+                ;;
+            *) printf '%s\n' "$message" >&2; return 1 ;;
+        esac
+        attempt=$((attempt+1))
+        sleep 1
+    done
+    echo "Monit remained busy: could not $action $service" >&2
+    return 1
+}
+stop_service() {
+    service_to_stop=$1
+    monit_action stop "$service_to_stop" || return 1
+    wait_count=0
+    while [ "$wait_count" -lt 60 ]; do
+        if monit summary | grep -q "Process '$service_to_stop' *Not monitored" &&
+            ! pidof "$service_to_stop" >/dev/null 2>&1; then
+            return 0
+        fi
+        wait_count=$((wait_count+1))
+        sleep 1
+    done
+    echo "Service did not stop: $service_to_stop" >&2
+    return 1
+}
 restore_sleep() {
     [ "$sleep_restore" = 1 ] || return 0
     echo "Restoring normal sleep (nlsleepd)"
-    n=0
-    while [ "$n" -lt 10 ]; do
-        if monit start nlsleepd; then
-            return 0
-        fi
-        n=$((n+1)); sleep 1
-    done
+    if monit_action start nlsleepd; then
+        return 0
+    fi
     echo "WARNING: run monit start nlsleepd manually after checking deployment status" >&2
     return 1
 }
@@ -46,17 +81,21 @@ cleanup() {
     trap - 0 HUP INT TERM
     if [ "$rc" -ne 0 ] && [ "$stopping" = 1 ]; then
         echo "Restoring pre-operation daemon" >&2
-        monit stop nestlocal || true
         if [ "$swapped" = 1 ]; then
-            if ! cp -p "$stage/previous" "$stage/restore" || ! mv -f "$stage/restore" "$target"; then
+            if ! stop_service nestlocal ||
+                ! cp -p "$stage/previous" "$stage/restore" ||
+                [ "$(hash "$stage/restore")" != "$original" ] ||
+                ! mv -f "$stage/restore" "$target"; then
                 echo "ROLLBACK FAILED: preserved copy at $stage/previous" >&2
                 restore_sleep || true
                 if [ "$locked" = 1 ]; then rmdir "$lock" || true; fi
                 exit 1
             fi
+            sync
         fi
-        monit start nestlocal || true
-        if ! healthy "$original"; then
+        # Before a swap, do not stop the original again. Wait for Monit
+        # to accept a start and verify the original process.
+        if ! monit_action start nestlocal || ! healthy "$original"; then
             echo "WARNING: check nestlocal manually; recovery files retained at $stage" >&2
             restore_sleep || true
             if [ "$locked" = 1 ]; then rmdir "$lock" || true; fi
@@ -88,16 +127,7 @@ locked=1
 # Arm cleanup before requesting the stop; Monit actions are asynchronous.
 echo "Temporarily stopping sleep (nlsleepd)"
 sleep_restore=1
-monit stop nlsleepd || die "could not request sleep stop"
-n=0
-while :; do
-    if monit summary | grep -q "Process 'nlsleepd' *Not monitored" && ! pidof nlsleepd >/dev/null 2>&1; then
-        break
-    fi
-    n=$((n+1))
-    [ "$n" -lt 60 ] || die "sleep service did not stop"
-    sleep 1
-done
+stop_service nlsleepd || die "sleep service did not stop"
 echo "Sleep service stopped; continuing deployment"
 native=$(hash /nestlabs/sbin/nlclient)
 original=$(hash "$target")
@@ -156,16 +186,14 @@ rollback)
 esac
 [ "$(hash "$stage/new")" = "$expected" ] || die "candidate checksum mismatch"
 stopping=1
-monit stop nestlocal
-n=0
-while pidof nestlocal >/dev/null 2>&1; do
-    n=$((n+1)); [ "$n" -lt 30 ] || die "daemon did not stop"
-    sleep 1
-done
-mv -f "$stage/new" "$target"
+echo "Stopping nestlocal"
+stop_service nestlocal || die "daemon did not stop"
+# Arm restoration before the rename so a signal cannot leave it unarmed.
 swapped=1
+mv -f "$stage/new" "$target"
 sync
-monit start nestlocal
+echo "Starting nestlocal"
+monit_action start nestlocal || die "could not start daemon"
 healthy "$expected" || die "daemon failed health check"
 [ "$(hash /nestlabs/sbin/nlclient)" = "$native" ] || die "unexpected native binary change"
 stopping=0
