@@ -1,0 +1,13 @@
+{
+  "domain": "unfr0zen_matter",
+  "name": "Unfr0zen Matter OpenTherm Diagnostics",
+  "version": "0.1.0",
+  "config_flow": true,
+  "dependencies": [
+    "matter"
+  ],
+  "documentation": "https://github.com/Adam1986/unfr0zen/tree/feature/opentherm-public-testing/testing/opentherm",
+  "integration_type": "device",
+  "iot_class": "local_push",
+  "codeowners": []
+}

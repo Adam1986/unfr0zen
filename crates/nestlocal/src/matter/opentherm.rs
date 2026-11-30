@@ -33,7 +33,18 @@ impl Handler for Diagnostics {
             }
             if attr.attr_id != 0 { return Err(ErrorCode::AttributeNotFound.into()); }
             let view = self.nest.view();
-            let fields: crate::json::Fields = view.state.into_iter().filter(|(key, _)| key.starts_with("opentherm_")).collect();
+            let mut fields: crate::json::Fields = view.state.into_iter().filter(|(key, _)| key.starts_with("opentherm_")).collect();
+            let watch = &self.nest.bridge.opentherm;
+            let dhw = watch.dhw_seen() || view.dev.get("has_hot_water_control").and_then(serde_json::Value::as_bool) == Some(true)
+                || crate::opentherm::dhw_temperature_supported(&view.dev);
+            let supported: Vec<_> = fields.keys().filter(|key| {
+                watch.measurement_supported(key) && match key.as_str() {
+                    "opentherm_dhw_active" | "opentherm_dhw_primary_flow_temperature" => dhw,
+                    "opentherm_combined_flow_temperature" => watch.combined_seen(),
+                    _ => true,
+                }
+            }).cloned().collect();
+            fields.insert("supported".into(), serde_json::json!(supported));
             let json = serde_json::Value::Object(fields).to_string();
             writer.set(json.as_str())
         } else { Ok(()) }

@@ -99,6 +99,8 @@ jobs:
           cargo test --locked -p nestlocal --bin nestlocal matter::
           node --check integrations/zigbee2mqtt/nest-learning-thermostat.mjs
           node --test integrations/zigbee2mqtt/nest-learning-thermostat.test.mjs
+          python3 -m compileall -q integrations/home-assistant/custom_components/unfr0zen_matter
+          python3 -m unittest discover -s integrations/home-assistant/tests -p test_unfr0zen_matter_decode.py
 
       - name: Test upstream update and schedule logic
         run: |
@@ -137,6 +139,9 @@ jobs:
           sh -n testing/opentherm/deploy.sh
           cp testing/opentherm/* build/
           cp integrations/zigbee2mqtt/nest-learning-thermostat.mjs build/
+          mkdir -p build/custom_components
+          cp -r integrations/home-assistant/custom_components/unfr0zen_matter build/custom_components/
+          find build/custom_components -type d -name __pycache__ -prune -exec rm -rf {} +
 
       - name: Upload Nestlocal artifact
         uses: actions/upload-artifact@v4
@@ -151,5 +156,6 @@ jobs:
             build/deploy.ps1
             build/README.md
             build/nest-learning-thermostat.mjs
+            build/custom_components/unfr0zen_matter/**
           if-no-files-found: error
           retention-days: 14

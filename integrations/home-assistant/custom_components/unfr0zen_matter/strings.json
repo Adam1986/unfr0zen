@@ -1,0 +1,17 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Unfr0zen Matter diagnostics",
+        "description": "Select a paired Nest with the public-testing diagnostics cluster.",
+        "data": {
+          "target": "Nest Matter node"
+        }
+      }
+    },
+    "abort": {
+      "no_nodes": "No paired Nest exposes the diagnostics cluster. Update and re-interview the Nest first.",
+      "already_configured": "This Nest is already configured."
+    }
+  }
+}
