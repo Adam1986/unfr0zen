@@ -19,7 +19,28 @@ def drain(receive, output):
         output.flush()
 
 
+def verified_client(host):
+    import paramiko
+
+    client = paramiko.SSHClient()
+    known_hosts = Path.home() / ".ssh" / "known_hosts"
+    if not known_hosts.is_file():
+        raise RuntimeError("Verify the Nest host key with ordinary SSH first")
+    client.load_host_keys(str(known_hosts))
+    if client.get_host_keys().lookup(host) is None:
+        raise RuntimeError("Nest host key is not known; verify it with ordinary SSH first")
+    client.set_missing_host_key_policy(paramiko.RejectPolicy())
+    return client
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--available":
+        try:
+            ipaddress.IPv4Address(sys.argv[2])
+            verified_client(sys.argv[2]).close()
+            return 0
+        except Exception:
+            return 1
     if len(sys.argv) != 4:
         raise ValueError("usage: deploy-password.py NEST_IP install|rollback SHA256")
     host, operation, expected = sys.argv[1:]
@@ -43,31 +64,21 @@ def main():
                 digest.update(chunk)
         if digest.hexdigest() != expected:
             raise ValueError("local binary checksum mismatch")
-    # Require an already verified host key. Never auto-accept one.
-    client = paramiko.SSHClient()
-    known_hosts = Path.home() / ".ssh" / "known_hosts"
-    if not known_hosts.is_file():
-        raise RuntimeError("Verify the Nest host key with ordinary SSH first")
-    client.load_host_keys(str(known_hosts))
-    if client.get_host_keys().lookup(host) is None:
-        raise RuntimeError("Nest host key is not known; verify it with ordinary SSH first")
-    client.set_missing_host_key_policy(paramiko.RejectPolicy())
+    client = verified_client(host)
 
     if input(f"Type DEPLOY to {operation} on {host}: ") != "DEPLOY":
         return 1
     # Refuse getpass's insecure fallback when no real terminal is available.
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
-        password = getpass.getpass("Nest root SSH password: ")
-    if not password:
-        raise ValueError("empty password")
+        password = getpass.getpass("Nest root SSH password (Enter for SSH keys): ")
     try:
         print("Wake the Nest by pressing its ring (do not change the setpoint).")
         input("Press Enter when it is awake; deployment will connect immediately: ")
         try:
             client.connect(
-                host, username="root", password=password,
-                allow_agent=False, look_for_keys=False,
+                host, username="root", password=password or None,
+                allow_agent=not password, look_for_keys=not password,
                 timeout=15, banner_timeout=15, auth_timeout=15,
             )
         finally:
