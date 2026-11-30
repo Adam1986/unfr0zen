@@ -32,6 +32,13 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Validate deployment scripts
+        run: |
+          sh -n testing/opentherm/remote-deploy.sh
+          sh -n testing/opentherm/deploy.sh
+          python3 -m py_compile testing/opentherm/deploy-password.py
+          pwsh -NoProfile -Command '$errors = $null; $tokens = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("testing/opentherm/deploy.ps1", [ref]$tokens, [ref]$errors); if ($errors.Count) { $errors | Write-Error; exit 1 }'
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -135,10 +142,6 @@ jobs:
 
           (cd build && sha256sum nestlocal-armv7 > nestlocal-armv7.sha256)
           git rev-parse HEAD > build/source-commit.txt
-          sh -n testing/opentherm/remote-deploy.sh
-          sh -n testing/opentherm/deploy.sh
-          python3 -m py_compile testing/opentherm/deploy-password.py
-          pwsh -NoProfile -Command '$errors = $null; $tokens = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("testing/opentherm/deploy.ps1", [ref]$tokens, [ref]$errors); if ($errors.Count) { $errors | Write-Error; exit 1 }'
           cp testing/opentherm/README.md testing/opentherm/deploy.sh testing/opentherm/deploy.ps1 testing/opentherm/remote-deploy.sh testing/opentherm/deploy-password.py build/
           cp LICENSE build/LICENSE
           cp integrations/zigbee2mqtt/nest-learning-thermostat.mjs build/
