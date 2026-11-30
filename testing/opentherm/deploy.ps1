@@ -19,9 +19,12 @@ if (-not $PSBoundParameters.ContainsKey('NestIP')) {
 $operation = if ($Rollback) { 'rollback' } else { 'install' }
 $dir = $PSScriptRoot
 $binary = Join-Path $dir 'nestlocal-armv7'
-$expected = ((Get-Content (Join-Path $dir 'nestlocal-armv7.sha256') -TotalCount 1) -split '\s+')[0].ToLowerInvariant()
-if ($expected -notmatch '^[a-f0-9]{64}$') { throw 'Invalid checksum file' }
-if (!$Rollback -and (Get-FileHash $binary -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Local binary checksum mismatch' }
+$expected = '0' * 64
+if (!$Rollback) {
+    $expected = ((Get-Content (Join-Path $dir 'nestlocal-armv7.sha256') -TotalCount 1) -split '\s+')[0].ToLowerInvariant()
+    if ($expected -notmatch '^[a-f0-9]{64}$') { throw 'Invalid checksum file' }
+    if ((Get-FileHash $binary -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Local binary checksum mismatch' }
+}
 $remote = "operation=$operation; expected=$expected" + [char]10 + ([IO.File]::ReadAllText((Join-Path $dir 'remote-deploy.sh')).Replace([string][char]13,''))
 # Use password pre-entry automatically if the local SSH helper is ready.
 $helper = Join-Path $dir 'deploy-password.py'
@@ -47,17 +50,27 @@ $info.FileName = (Get-Command ssh.exe -ErrorAction Stop).Source
 $info.Arguments = "-T -o ConnectTimeout=15 -o ConnectionAttempts=3 root@$NestIP " + (Quote-Native $remote)
 $info.UseShellExecute = $false
 $info.RedirectStandardInput = $true
-if ((Read-Host "Type DEPLOY to $operation on $NestIP") -cne 'DEPLOY') { return }
+$confirm = if ($Rollback) { 'ROLLBACK' } else { 'DEPLOY' }
+if ((Read-Host "Type $confirm to $operation on $NestIP") -cne $confirm) { return }
 Write-Host 'Wake the Nest by pressing its ring (do not change the setpoint).'
 [void](Read-Host 'Press Enter when it is awake; enter the SSH password promptly if requested')
 $p = [Diagnostics.Process]::Start($info)
+$transferFailed = $false
 try {
     if (!$Rollback) {
         $stream = [IO.File]::OpenRead($binary)
-        try { $stream.CopyTo($p.StandardInput.BaseStream) } finally { $stream.Dispose() }
+        try { $stream.CopyTo($p.StandardInput.BaseStream) }
+        catch { $transferFailed = $true }
+        finally { $stream.Dispose() }
     }
 } finally {
-    $p.StandardInput.Close()
+    try { $p.StandardInput.Close() } catch { $transferFailed = $true }
     $p.WaitForExit()
 }
-if ($p.ExitCode -ne 0) { throw "SSH deployment failed ($($p.ExitCode)); wake the Nest, reconnect and check Monit/sleep. Do not retry until the previous deployment has finished." }
+$code = $p.ExitCode
+$p.Dispose()
+if ($code -ne 0) {
+    Write-Host "Deployment stopped (SSH exit $code). See the thermostat error above. If interrupted, check Monit/sleep before retrying."
+    exit 1
+}
+if ($transferFailed) { Write-Host 'Transfer was interrupted; verify deployment status before retrying.'; exit 1 }

@@ -66,7 +66,8 @@ def main():
             raise ValueError("local binary checksum mismatch")
     client = verified_client(host)
 
-    if input(f"Type DEPLOY to {operation} on {host}: ") != "DEPLOY":
+    confirm = "ROLLBACK" if operation == "rollback" else "DEPLOY"
+    if input(f"Type {confirm} to {operation} on {host}: ") != confirm:
         return 1
     # Refuse getpass's insecure fallback when no real terminal is available.
     with warnings.catch_warnings():

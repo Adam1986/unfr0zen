@@ -29,13 +29,14 @@ elif ! valid_ip "$host"; then
     echo 'Invalid IPv4 address'
     exit 1
 fi
-expected=$(awk 'NR==1 {print $1}' nestlocal-armv7.sha256)
-case "$expected" in ''|*[!0-9a-f]*) exit 1;; esac
-[ "$(printf %s "$expected" | wc -c)" -eq 64 ] || exit 1
 if [ "$operation" = install ]; then
+    expected=$(awk 'NR==1 {print $1}' nestlocal-armv7.sha256)
+    case "$expected" in ''|*[!0-9a-f]*) exit 1;; esac
+    [ "$(printf %s "$expected" | wc -c)" -eq 64 ] || exit 1
     sha256sum -c nestlocal-armv7.sha256
     payload=nestlocal-armv7
 else
+    expected=0000000000000000000000000000000000000000000000000000000000000000
     payload=/dev/null
 fi
 # Automatically use pre-entry when the bundled helper is ready.
@@ -47,9 +48,11 @@ echo 'Using standard SSH authentication; enter the password when prompted.'
 command -v ssh >/dev/null || { echo 'OpenSSH client required' >&2; exit 1; }
 remote="operation=$operation; expected=$expected
 $(cat remote-deploy.sh)"
-printf 'Type DEPLOY to %s on %s: ' "$operation" "$host"
+confirm=DEPLOY
+[ "$operation" != rollback ] || confirm=ROLLBACK
+printf 'Type %s to %s on %s: ' "$confirm" "$operation" "$host"
 read -r answer
-[ "$answer" = DEPLOY ] || exit 1
+[ "$answer" = "$confirm" ] || exit 1
 echo 'Wake the Nest by pressing its ring (do not change the setpoint).'
 printf 'Press Enter when it is awake; enter the SSH password promptly if requested: '
 read -r answer

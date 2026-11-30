@@ -35,8 +35,11 @@ jobs:
         run: |
           sh -n testing/opentherm/remote-deploy.sh
           sh -n testing/opentherm/deploy.sh
+          sh -n testing/opentherm/rollback.sh
+          sh testing/opentherm/test-rollback-entry.sh
           python3 -m py_compile testing/opentherm/deploy-password.py
           pwsh -NoProfile -Command '$errors = $null; $tokens = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("testing/opentherm/deploy.ps1", [ref]$tokens, [ref]$errors); if ($errors.Count) { $errors | Write-Error; exit 1 }'
+          pwsh -NoProfile -Command '$errors = $null; $tokens = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("testing/opentherm/rollback.ps1", [ref]$tokens, [ref]$errors); if ($errors.Count) { $errors | Write-Error; exit 1 }'
 
       - name: Install build dependencies
         run: |
@@ -141,7 +144,7 @@ jobs:
 
           (cd build && sha256sum nestlocal-armv7 > nestlocal-armv7.sha256)
           git rev-parse HEAD > build/source-commit.txt
-          cp testing/opentherm/README.md testing/opentherm/deploy.sh testing/opentherm/deploy.ps1 testing/opentherm/remote-deploy.sh testing/opentherm/deploy-password.py build/
+          cp testing/opentherm/README.md testing/opentherm/deploy.sh testing/opentherm/deploy.ps1 testing/opentherm/remote-deploy.sh testing/opentherm/deploy-password.py testing/opentherm/rollback.ps1 testing/opentherm/rollback.sh build/
           cp LICENSE build/LICENSE
           cp integrations/zigbee2mqtt/nest-learning-thermostat.mjs build/
           mkdir -p build/custom_components
@@ -159,6 +162,8 @@ jobs:
             build/remote-deploy.sh
             build/deploy.sh
             build/deploy.ps1
+            build/rollback.ps1
+            build/rollback.sh
             build/deploy-password.py
             build/README.md
             build/LICENSE
@@ -175,12 +180,12 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: opentherm-testing-v0.6.1-2
+      group: opentherm-testing-v0.6.1
       cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      RELEASE_TAG: opentherm-testing-v0.6.1-2
+      RELEASE_TAG: opentherm-testing-v0.6.1
     steps:
       - name: Download tested build
         uses: actions/download-artifact@v4
@@ -198,7 +203,7 @@ jobs:
           fi
           test "$(cat package/source-commit.txt)" = "$GITHUB_SHA"
           (cd package && sha256sum -c nestlocal-armv7.sha256)
-          asset="unfr0zen-$RELEASE_TAG-armv7.zip"
+          asset="unfr0zen-opentherm-v0.6.1-armv7.zip"
           (cd package && zip -qr "../$asset" .)
           sha256sum "$asset" > "$asset.sha256"
           cat > release-notes.md <<'NOTES'
@@ -206,15 +211,25 @@ jobs:
 
           Requires an existing official Unfr0zen v0.6.1 installation on a third-generation Nest with SSH enabled. Do not run this ZIP through the standard USB installer or use it as an OTA update.
 
-          Read the included README.md and the [manual installation and rollback guide](https://github.com/Adam1986/unfr0zen/blob/opentherm-testing-v0.6.1-2/testing/opentherm/README.md) first.
+          Read the included README.md and the [manual installation and rollback guide](https://github.com/Adam1986/unfr0zen/blob/opentherm-testing-v0.6.1/testing/opentherm/README.md) first.
 
           Includes the checksummed ARMv7 daemon, Windows/Linux deployment and rollback scripts, Zigbee2MQTT converter and experimental Home Assistant Matter companion. MQTT is not required for Zigbee or Matter testing. Maximum supply temperature control is excluded.
 
-          New in testing 2: run the Windows or Linux deployment script without an IP argument, enter the Nest address when prompted, wake the thermostat and let the installer temporarily suspend and restore sleep. Password pre-entry is used only if the local helper is available; otherwise standard SSH authentication works without extra dependencies.
+          Install: Windows PowerShell `./deploy.ps1` (or `.\deploy.ps1`); Linux `sh deploy.sh`. Revert to official software: Windows `.\rollback.ps1`; Linux `sh rollback.sh`. Enter the IP address when prompted, confirm the operation, wake the Nest and authenticate. Rollback uses the verified on-device original backup, restores official update capability where supported, and does not need the test binary. Re-enable any update entity or automations disabled for testing. Verified original backups are reusable for subsequent installation on the same baseline.
 
           Automated tests passed; physical validation of this candidate and its rollback remains outstanding. Report findings in [GitHub Issues](https://github.com/Adam1986/unfr0zen/issues).
           NOTES
           gh release create "$RELEASE_TAG" "$asset" "$asset.sha256" \
             --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "OpenTherm & True Radiant testing 2 (v0.6.1 based)" \
+            --title "OpenTherm & True Radiant — v0.6.1 public testing" \
             --notes-file release-notes.md
+          # Retire only the two explicitly superseded releases, not their tags.
+          # Do not remove them until the replacement and both assets exist.
+          gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' > published-assets.txt
+          grep -Fx "$asset" published-assets.txt
+          grep -Fx "$asset.sha256" published-assets.txt
+          for old in opentherm-testing-v0.6.1-1 opentherm-testing-v0.6.1-2; do
+            if gh release view "$old" >/dev/null 2>&1; then
+              gh release delete "$old" --yes
+            fi
+          done
