@@ -9,9 +9,10 @@
 
 **Read the [manual installation and rollback guide](testing/opentherm/README.md) before downloading or installing anything.**
 
-- Already running official Unfr0zen v0.6.1 on a Gen 3 Nest, with SSH enabled? Follow the manual guide.
+- Already running official Unfr0zen v0.6.1 on a Gen 3 Nest? Have a working Wi-Fi connection, SSH access and a **NAND backup of that thermostat** made with the official installer. Follow the manual guide. The deployment script requires backup confirmation before connecting.
+- Zigbee and Matter do not require MQTT. Wi-Fi and SSH are needed for this test package even when the chosen integration uses another radio. A Nest with failed Wi-Fi cannot use these SSH scripts. Keep Wi-Fi and SSH available for rollback.
 - Not yet running official Unfr0zen v0.6.1? Use the [official upstream release](https://github.com/unfr0zen/unfr0zen/releases/tag/v0.6.1) and [official installation guide](https://unfr0zen.com/install/) first.
-- [Download the experimental testing pre-release package](https://github.com/Adam1986/unfr0zen/releases/tag/opentherm-testing-v0.6.1).
+- [Download the experimental testing pre-release package](https://github.com/Adam1986/unfr0zen/releases).
 
 Install with `.\deploy.ps1` (Windows) or `sh deploy.sh` (Linux). Revert with `.\rollback.ps1` or `sh rollback.sh`. Both prompt for the Nest IP address. The test daemon disables automatic updates; rollback restores the official daemon and its normal update capability if supported.
 
@@ -27,6 +28,8 @@ The ZIP includes the ARMv7 nestlocal daemon, SHA-256 checksum, source commit, Wi
 | Extended boiler diagnostics | Yes | Yes | Experimental HA companion |
 
 These are implemented features, not a claim of physical validation. OpenTherm monitoring does not require MQTT when using Zigbee or Matter. Measurements depend on boiler and firmware capabilities. Experimental maximum supply temperature control is deliberately excluded.
+
+Read the [OpenTherm telemetry guide](testing/opentherm/README.md#how-opentherm-data-works) for how data is collected, what entities to expect, refresh timing, and practical monitoring examples.
 
 ## Compatibility and feedback
 

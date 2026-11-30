@@ -180,12 +180,12 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: opentherm-testing-v0.6.1
+      group: opentherm-testing-v0.6.1-public
       cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      RELEASE_TAG: opentherm-testing-v0.6.1
+      RELEASE_TAG: opentherm-testing-v0.6.1-r2
     steps:
       - name: Download tested build
         uses: actions/download-artifact@v4
@@ -209,13 +209,15 @@ jobs:
           cat > release-notes.md <<'NOTES'
           **Experimental public testing only — not an official release.**
 
-          Requires an existing official Unfr0zen v0.6.1 installation on a third-generation Nest with SSH enabled. Do not run this ZIP through the standard USB installer or use it as an OTA update.
+          Requires an existing official Unfr0zen v0.6.1 installation on a third-generation Nest with working Wi-Fi, SSH enabled and a verified NAND backup of that specific thermostat made with the official installer. Installation requires typing BACKUP to confirm; rollback does not. Zigbee and Matter do not require MQTT, but this package requires Wi-Fi/SSH for both installation and rollback. If rollback fails, use the official installer recovery procedure. Do not run this ZIP through the standard USB installer or use it as an OTA update.
 
-          Read the included README.md and the [manual installation and rollback guide](https://github.com/Adam1986/unfr0zen/blob/opentherm-testing-v0.6.1/testing/opentherm/README.md) first.
+          Read the included README.md and the [manual installation and rollback guide](https://github.com/Adam1986/unfr0zen/blob/opentherm-testing-v0.6.1-r2/testing/opentherm/README.md) first.
 
           Includes the checksummed ARMv7 daemon, Windows/Linux deployment and rollback scripts, Zigbee2MQTT converter and experimental Home Assistant Matter companion. MQTT is not required for Zigbee or Matter testing. Maximum supply temperature control is excluded.
 
           Install: Windows PowerShell `./deploy.ps1` (or `.\deploy.ps1`); Linux `sh deploy.sh`. Revert to official software: Windows `.\rollback.ps1`; Linux `sh rollback.sh`. Enter the IP address when prompted, confirm the operation, wake the Nest and authenticate. Rollback uses the verified on-device original backup, restores official update capability where supported, and does not need the test binary. Re-enable any update entity or automations disabled for testing. Verified original backups are reusable for subsequent installation on the same baseline.
+
+          The included README describes automatic OpenTherm detection, existing native log-based telemetry, expected sensors, freshness and practical monitoring examples.
 
           Automated tests passed; physical validation of this candidate and its rollback remains outstanding. Report findings in [GitHub Issues](https://github.com/Adam1986/unfr0zen/issues).
           NOTES
@@ -223,12 +225,12 @@ jobs:
             --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "OpenTherm & True Radiant — v0.6.1 public testing" \
             --notes-file release-notes.md
-          # Retire only the two explicitly superseded releases, not their tags.
+          # Retire only the explicitly superseded releases, not their tags.
           # Do not remove them until the replacement and both assets exist.
           gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' > published-assets.txt
           grep -Fx "$asset" published-assets.txt
           grep -Fx "$asset.sha256" published-assets.txt
-          for old in opentherm-testing-v0.6.1-1 opentherm-testing-v0.6.1-2; do
+          for old in opentherm-testing-v0.6.1-1 opentherm-testing-v0.6.1-2 opentherm-testing-v0.6.1; do
             if gh release view "$old" >/dev/null 2>&1; then
               gh release delete "$old" --yes
             fi

@@ -41,6 +41,14 @@ if ($python -and (Test-Path $helper)) {
         return
     }
 }
+if (!$Rollback) {
+    Write-Host 'Before installing, you must have a NAND backup of this thermostat from the official Unfr0zen installer, stored safely on your computer.'
+    Write-Host 'If you do not have one, cancel and use the official installer Backups page first: https://unfr0zen.com/integrations/#backup'
+    if ((Read-Host 'Type BACKUP to confirm you have a usable NAND backup') -cne 'BACKUP') {
+        Write-Host 'Installation cancelled. No changes made to the thermostat.'
+        exit 1
+    }
+}
 Write-Host 'Using standard SSH authentication; enter the password when prompted.'
 function Quote-Native([string]$s) {
     '"' + [regex]::Replace([regex]::Replace($s, '(\\*)"', '$1$1\"'), '(\\+)$', '$1$1') + '"'

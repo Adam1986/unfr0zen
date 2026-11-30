@@ -44,6 +44,16 @@ if command -v python3 >/dev/null 2>&1 && [ -f deploy-password.py ] &&
     python3 deploy-password.py --available "$host" >/dev/null 2>&1; then
     exec python3 deploy-password.py "$host" "$operation" "$expected"
 fi
+if [ "$operation" = install ]; then
+    echo 'Before installing, you must have a NAND backup of this thermostat from the official Unfr0zen installer, stored safely on your computer.'
+    echo 'If you do not have one, cancel and use the official installer Backups page first: https://unfr0zen.com/integrations/#backup'
+    printf 'Type BACKUP to confirm you have a usable NAND backup: '
+    IFS= read -r answer || exit 1
+    if [ "$answer" != BACKUP ]; then
+        echo 'Installation cancelled. No changes made to the thermostat.'
+        exit 1
+    fi
+fi
 echo 'Using standard SSH authentication; enter the password when prompted.'
 command -v ssh >/dev/null || { echo 'OpenSSH client required' >&2; exit 1; }
 remote="operation=$operation; expected=$expected

@@ -66,6 +66,12 @@ def main():
             raise ValueError("local binary checksum mismatch")
     client = verified_client(host)
 
+    if operation == "install":
+        print("Before installing, you must have a NAND backup of this thermostat from the official Unfr0zen installer, stored safely on your computer.")
+        print("If you do not have one, cancel and use the official installer Backups page first: https://unfr0zen.com/integrations/#backup")
+        if input("Type BACKUP to confirm you have a usable NAND backup: ") != "BACKUP":
+            print("Installation cancelled. No changes made to the thermostat.")
+            return 1
     confirm = "ROLLBACK" if operation == "rollback" else "DEPLOY"
     if input(f"Type {confirm} to {operation} on {host}: ") != confirm:
         return 1
