@@ -138,6 +138,7 @@ jobs:
           sh -n testing/opentherm/remote-deploy.sh
           sh -n testing/opentherm/deploy.sh
           cp testing/opentherm/* build/
+          cp LICENSE build/LICENSE
           cp integrations/zigbee2mqtt/nest-learning-thermostat.mjs build/
           mkdir -p build/custom_components
           cp -r integrations/home-assistant/custom_components/unfr0zen_matter build/custom_components/
@@ -155,7 +156,58 @@ jobs:
             build/deploy.sh
             build/deploy.ps1
             build/README.md
+            build/LICENSE
             build/nest-learning-thermostat.mjs
             build/custom_components/unfr0zen_matter/**
           if-no-files-found: error
           retention-days: 14
+
+  publish-testing-prerelease:
+    name: Publish experimental manual-install pre-release
+    needs: build
+    if: github.repository == 'Adam1986/unfr0zen' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: opentherm-testing-v0.6.1-1
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: opentherm-testing-v0.6.1-1
+    steps:
+      - name: Download tested build
+        uses: actions/download-artifact@v4
+        with:
+          name: nestlocal-armv7
+          path: package
+
+      - name: Verify and publish testing ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Testing pre-release already exists; not replacing its assets."
+            exit 0
+          fi
+          test "$(cat package/source-commit.txt)" = "$GITHUB_SHA"
+          (cd package && sha256sum -c nestlocal-armv7.sha256)
+          asset="unfr0zen-$RELEASE_TAG-armv7.zip"
+          (cd package && zip -qr "../$asset" .)
+          sha256sum "$asset" > "$asset.sha256"
+          cat > release-notes.md <<'NOTES'
+          **Experimental public testing only — not an official release.**
+
+          Requires an existing official Unfr0zen v0.6.1 installation on a third-generation Nest with SSH enabled. Do not run this ZIP through the standard USB installer or use it as an OTA update.
+
+          Read the included README.md and the [manual installation and rollback guide](https://github.com/Adam1986/unfr0zen/blob/opentherm-testing-v0.6.1-1/testing/opentherm/README.md) first.
+
+          Includes the checksummed ARMv7 daemon, Windows/Linux deployment and rollback scripts, Zigbee2MQTT converter and experimental Home Assistant Matter companion. MQTT is not required for Zigbee or Matter testing. Maximum supply temperature control is excluded.
+
+          Automated tests passed; physical validation of this candidate and its rollback remains outstanding. Report findings in [GitHub Issues](https://github.com/Adam1986/unfr0zen/issues).
+          NOTES
+          gh release create "$RELEASE_TAG" "$asset" "$asset.sha256" \
+            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "OpenTherm & True Radiant testing 1 (v0.6.1 based)" \
+            --notes-file release-notes.md

@@ -3,7 +3,7 @@
 ## Before testing
 - Have the official installer/recovery method available and confirm normal thermostat/Heat Link operation. Do not deploy during a critical heating period.
 - Enable SSH, confirm your configured MQTT, Zigbee or Matter integration works, disable HA update automations and optionally disable its Unfr0zen update entity. The test daemon blocks its updater/OTA claims, not separate external installers.
-- Download the matching successful ARMv7 Actions artifact (binary, SHA-256, source commit and scripts). Verify the source commit and hash against GitHub. Extract together. Confirm official Unfr0zen v0.6.1 and Gen 3. Unsupported installs abort.
+- Download the matching [testing pre-release ZIP](https://github.com/Adam1986/unfr0zen/releases/tag/opentherm-testing-v0.6.1-1) once published, or the corresponding successful [ARMv7 Actions artifact](https://github.com/Adam1986/unfr0zen/actions/workflows/build-nestlocal.yml) (binary, SHA-256, source commit and scripts). Do not use the test package as a USB installer or OTA update. Verify the source commit and hash against GitHub. Extract together. Confirm official Unfr0zen v0.6.1 and Gen 3. Unsupported installs abort.
 - SSH as root and run `monit stop nlsleepd`, then exit. On any failed connection or cancelled installation, reconnect and run `monit start nlsleepd`.
 ## Install
 Windows PowerShell: ` .\deploy.ps1 -NestIP 192.168.0.123 ` (substitute your IP).
