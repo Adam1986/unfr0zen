@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Optional password pre-entry for the public test deployment."""
+import getpass
+import ipaddress
+import re
+import sys
+import threading
+import warnings
+from pathlib import Path
+
+
+def drain(receive, output):
+    while True:
+        chunk = receive(32768)
+        if not chunk:
+            return
+        output.write(chunk)
+        output.flush()
+
+
+def main():
+    if len(sys.argv) != 4:
+        raise ValueError("usage: deploy-password.py NEST_IP install|rollback SHA256")
+    host, operation, expected = sys.argv[1:]
+    ipaddress.IPv4Address(host)
+    if operation not in ("install", "rollback") or not re.fullmatch(r"[a-f0-9]{64}", expected):
+        raise ValueError("invalid deployment operation or checksum")
+    try:
+        import paramiko
+    except ImportError:
+        raise RuntimeError("Paramiko is required: install it in your local Python environment") from None
+
+    directory = Path(__file__).resolve().parent
+    remote = (
+        f"operation={operation}; expected={expected}\n"
+        + (directory / "remote-deploy.sh").read_text(encoding="utf-8")
+    )
+    # Require an already verified host key. Never auto-accept one.
+    client = paramiko.SSHClient()
+    known_hosts = Path.home() / ".ssh" / "known_hosts"
+    if not known_hosts.is_file():
+        raise RuntimeError("Verify the Nest host key with ordinary SSH first")
+    client.load_host_keys(str(known_hosts))
+    if client.get_host_keys().lookup(host) is None:
+        raise RuntimeError("Nest host key is not known; verify it with ordinary SSH first")
+    client.set_missing_host_key_policy(paramiko.RejectPolicy())
+
+    if input(f"Type DEPLOY to {operation} on {host}: ") != "DEPLOY":
+        return 1
+    # Refuse getpass's insecure fallback when no real terminal is available.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        password = getpass.getpass("Nest root SSH password: ")
+    if not password:
+        raise ValueError("empty password")
+    try:
+        print("Wake the Nest by pressing its ring (do not change the setpoint).")
+        input("Press Enter when it is awake; deployment will connect immediately: ")
+        try:
+            client.connect(
+                host, username="root", password=password,
+                allow_agent=False, look_for_keys=False,
+                timeout=15, banner_timeout=15, auth_timeout=15,
+            )
+        finally:
+            del password
+        channel = client.get_transport().open_session(timeout=15)
+        channel.exec_command(remote)
+        # Drain both output streams while sending the raw binary. No PTY,
+        # password or base64 data is mixed with the deployment stream.
+        readers = [
+            threading.Thread(target=drain, args=(channel.recv, sys.stdout.buffer), daemon=True),
+            threading.Thread(target=drain, args=(channel.recv_stderr, sys.stderr.buffer), daemon=True),
+        ]
+        for reader in readers:
+            reader.start()
+        if operation == "install":
+            with (directory / "nestlocal-armv7").open("rb") as payload:
+                while True:
+                    chunk = payload.read(65536)
+                    if not chunk:
+                        break
+                    channel.sendall(chunk)
+        channel.shutdown_write()
+        status = channel.recv_exit_status()
+        for reader in readers:
+            reader.join()
+        return status if status >= 0 else 1
+    finally:
+        client.close()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (Exception, KeyboardInterrupt) as error:
+        # Avoid printing library exception details that might contain sensitive data.
+        if isinstance(error, (ValueError, RuntimeError, getpass.GetPassWarning)):
+            print(f"Deployment failed: {error}", file=sys.stderr)
+        else:
+            print(f"Deployment failed ({type(error).__name__})", file=sys.stderr)
+        print("If connected, wake the Nest, reconnect and check Monit/sleep before retrying.", file=sys.stderr)
+        sys.exit(1)

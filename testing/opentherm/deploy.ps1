@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$NestIP,
-    [switch]$Rollback
+    [switch]$Rollback,
+    [switch]$PreEnterPassword
 )
 $ErrorActionPreference = 'Stop'
 if ($NestIP -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { throw 'IPv4 address required' }
@@ -11,6 +12,15 @@ $expected = ((Get-Content (Join-Path $dir 'nestlocal-armv7.sha256') -TotalCount 
 if ($expected -notmatch '^[a-f0-9]{64}$') { throw 'Invalid checksum file' }
 if (!$Rollback -and (Get-FileHash $binary -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Local binary checksum mismatch' }
 $remote = "operation=$operation; expected=$expected" + [char]10 + ([IO.File]::ReadAllText((Join-Path $dir 'remote-deploy.sh')).Replace([string][char]13,''))
+if ($PreEnterPassword) {
+    $python = Get-Command py.exe -ErrorAction SilentlyContinue
+    $pythonArgs = @()
+    if ($python) { $pythonArgs = @('-3') }
+    else { $python = Get-Command python.exe -ErrorAction Stop }
+    & $python.Source @pythonArgs (Join-Path $dir 'deploy-password.py') $NestIP $operation $expected
+    if ($LASTEXITCODE -ne 0) { throw "Password-assisted deployment failed ($LASTEXITCODE); check Monit/sleep if connected" }
+    return
+}
 function Quote-Native([string]$s) {
     '"' + [regex]::Replace([regex]::Replace($s, '(\\*)"', '$1$1\"'), '(\\+)$', '$1$1') + '"'
 }

@@ -2,9 +2,17 @@
 set -eu
 cd "$(dirname "$0")"
 operation=install
-[ "$#" -ge 1 ] && [ "$#" -le 2 ] || { echo "Usage: sh deploy.sh NEST_IP [rollback]"; exit 1; }
+[ "$#" -ge 1 ] && [ "$#" -le 3 ] || { echo "Usage: sh deploy.sh NEST_IP [rollback] [--pre-enter-password]"; exit 1; }
 host=$1
-[ "$#" -eq 1 ] || operation=$2
+shift
+preenter=0
+for arg in "$@"; do
+    case "$arg" in
+        rollback) operation=rollback;;
+        --pre-enter-password) preenter=1;;
+        *) echo "Unknown option: $arg" >&2; exit 1;;
+    esac
+done
 case "$host" in ''|*[!0-9.]*) echo "IPv4 address required"; exit 1;; esac
 case "$operation" in install|rollback) ;; *) exit 1;; esac
 expected=$(awk 'NR==1 {print $1}' nestlocal-armv7.sha256)
@@ -15,6 +23,10 @@ if [ "$operation" = install ]; then
     payload=nestlocal-armv7
 else
     payload=/dev/null
+fi
+if [ "$preenter" = 1 ]; then
+    command -v python3 >/dev/null || { echo 'Python 3 and Paramiko required for password pre-entry' >&2; exit 1; }
+    exec python3 deploy-password.py "$host" "$operation" "$expected"
 fi
 command -v ssh >/dev/null || { echo 'OpenSSH client required' >&2; exit 1; }
 remote="operation=$operation; expected=$expected

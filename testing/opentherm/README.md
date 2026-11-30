@@ -8,9 +8,25 @@
 ## Install
 Windows PowerShell: ` .\deploy.ps1 -NestIP 192.168.0.123 ` (substitute your IP).
 Linux: `sh deploy.sh 192.168.0.123`.
-The script validates the local package before asking for confirmation. When prompted, wake the Nest by pressing its ring (do not change the setpoint), then press Enter on the computer and authenticate promptly. If an SSH key is already configured, OpenSSH can use it or a loaded SSH agent without a password prompt. Otherwise enter the root password at the normal SSH prompt; the script does not collect or store passwords. On first connection, verify the host key fingerprint before accepting it.
+The script validates the local package before asking for confirmation. When prompted, wake the Nest by pressing its ring (do not change the setpoint), then press Enter on the computer and authenticate promptly. If an SSH key is already configured, OpenSSH can use it or a loaded SSH agent without a password prompt. Otherwise enter the root password at the normal SSH prompt. On first connection, verify the host key fingerprint before accepting it. For password pre-entry, see the optional mode below.
 
 Raw SSH (no SCP or base64), checksum validation, verified original backup, replace only nestlocal, check running executable and Monit, attempt rollback on failure. The script attempts to restore normal sleep at exit, including on handled errors. A dropped SSH session, force-kill or power loss can prevent cleanup. If the deployment is interrupted or reports a sleep restoration warning, wake the thermostat, reconnect, inspect `monit summary` and confirm the deployment has finished before running `monit start nlsleepd`. If SSH becomes unavailable, use the official recovery procedure. No reboot needed. Never run two deployments concurrently.
+### Optional: enter the SSH password before waking the Nest
+
+This mode is useful when the thermostat sleeps quickly. It uses Python 3 and Paramiko on the **computer**, not the thermostat. The ordinary OpenSSH mode above needs no Python dependencies.
+
+Install Paramiko in your local Python environment:
+
+- Windows: `py -3 -m pip install paramiko` (or use `python -m pip install paramiko` if you do not have the Python launcher).
+- Linux: install your distribution's `python3-paramiko` package, or use a Python virtual environment and install `paramiko` with pip.
+
+The Nest's host key must already be verified and recorded in the default OpenSSH `~/.ssh/known_hosts` file. If it is not, wake the Nest and first make a normal SSH connection, verify the fingerprint, accept it and exit. This optional mode refuses unknown or changed keys; it does not bypass host verification.
+
+- Windows: `.\\deploy.ps1 -NestIP 192.168.0.123 -PreEnterPassword`
+- Linux: `sh deploy.sh 192.168.0.123 --pre-enter-password`
+
+The script validates the package, asks for confirmation and prompts for the root password with hidden input. Only then does it ask you to wake the Nest and press Enter. It authenticates immediately using the password held in local process memory, without storing it in a file, command line, environment variable or logs. No password is saved for subsequent runs. Rollback supports the same option: append `-Rollback` on Windows or `rollback` on Linux.
+
 ## Verify
 Confirm normal thermostat UI/heating, availability through your chosen integration (MQTT, Zigbee or Matter) and `monit summary`. Verify True Radiant vs Early-On and 0–5 h slider or Matter select as supported. OpenTherm entities require the correct system configuration; optional readings require evidence. Allow several native measurement cycles. Test DHW target only if supported; restore prior setting afterwards. Confirm sleep.
 ## Rollback
