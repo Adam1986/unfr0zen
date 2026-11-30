@@ -17,6 +17,7 @@
 mod attestation;
 mod ble;
 mod extras;
+mod opentherm;
 mod netifs;
 mod ota;
 mod pairing;
@@ -343,13 +344,18 @@ struct Shape {
     hot_water: bool,
     switches: Vec<Switch>,
     themes: bool,
+    opentherm: bool,
+    radiant_duration: bool,
+    dhw_target: bool,
+    ot_temperatures: Vec<u16>,
 }
 
 impl Shape {
     /// The endpoints it builds.
     fn endpoints(&self, thread: bool, external: bool) -> Vec<u16> {
         let all =
-            endpoints_for(self.has_fan, self.equipment, self.hot_water, &self.switches, self.themes, thread, external);
+            endpoints_for(self.has_fan, self.equipment, self.hot_water, &self.switches, self.themes, thread, external,
+                self.opentherm, self.radiant_duration, self.dhw_target, &self.ot_temperatures);
         all.iter().map(|e| e.id).collect()
     }
 
@@ -370,6 +376,13 @@ impl Shape {
             hot_water: view.device_flag("has_hot_water_control"),
             switches: extras::switches(nest),
             themes: nest.bridge.themes().is_some(),
+            opentherm: nest.bridge.opentherm_enabled(&view.dev),
+            radiant_duration: bridge::true_radiant_supported(&view.dev) && bridge::true_radiant_duration(&view.dev).is_some(),
+            dhw_target: nest.bridge.opentherm_enabled(&view.dev) && crate::opentherm::dhw_temperature_supported(&view.dev),
+            ot_temperatures: if nest.bridge.opentherm_enabled(&view.dev) {
+                extras::OT_TEMPERATURES.iter().filter(|(_, key, _)| nest.bridge.opentherm.measurement_supported(key))
+                    .map(|(id, _, _)| *id).collect()
+            } else { Vec::new() },
         }
     }
 }
@@ -505,6 +518,7 @@ fn run_network<N: Networks, C: NetCtl + NetCtlStatus + ThreadDiag + NetChangeNot
         shape.themes,
         settings.thread,
         external,
+        shape.opentherm, shape.radiant_duration, shape.dhw_target, &shape.ot_temperatures,
     );
     let im = InteractionModel::new_with_net_ctl(
         &matter,
@@ -569,6 +583,8 @@ fn run_network<N: Networks, C: NetCtl + NetCtlStatus + ThreadDiag + NetChangeNot
     let occupancy = changed.clone();
     let reading = changed.clone();
     let powered = changed.clone();
+    let boiler = changed.clone();
+    nest.bridge.opentherm.on_change("matter", move || { let _ = boiler.try_send(()); });
     let brightness = changed.clone();
     nest.bridge.brightness.on_change(move || {
         let _ = brightness.try_send(());
@@ -807,7 +823,7 @@ const THERMOSTAT_ENDPOINT: Endpoint<'static> = thermostat_endpoint!(Equipment::B
 /// its switches).
 #[cfg(test)]
 fn node(has_fan: bool, switches: &[Switch]) -> Node<'static> {
-    node_for_network(has_fan, Equipment::Both, false, switches, false, false, false)
+    node_for_network(has_fan, Equipment::Both, false, switches, false, false, false, false, false, false, &[])
 }
 
 fn node_for_network(
@@ -818,8 +834,12 @@ fn node_for_network(
     themes: bool,
     thread: bool,
     external: bool,
+    opentherm: bool,
+    radiant_duration: bool,
+    dhw_target: bool,
+    ot_temperatures: &[u16],
 ) -> Node<'static> {
-    let endpoints = endpoints_for(has_fan, equipment, hot_water, switches, themes, thread, external);
+    let endpoints = endpoints_for(has_fan, equipment, hot_water, switches, themes, thread, external, opentherm, radiant_duration, dhw_target, ot_temperatures);
     Node { endpoints: Box::leak(endpoints.into_boxed_slice()) }
 }
 
@@ -832,6 +852,10 @@ fn endpoints_for(
     themes: bool,
     thread: bool,
     external: bool,
+    opentherm: bool,
+    radiant_duration: bool,
+    dhw_target: bool,
+    ot_temperatures: &[u16],
 ) -> Vec<Endpoint<'static>> {
     use extras::{BACKPLATE, BATTERY, EXTERNAL_TEMPERATURE, FAN, FAN_SCHEDULE, FAN_TIMER, TEMPERATURE_SOURCE};
     let mut endpoints = vec![
@@ -852,6 +876,19 @@ fn endpoints_for(
             clusters!(desc::DescHandler::CLUSTER, Battery::CLUSTER, Labels::CLUSTER),
         ),
     ];
+    if opentherm {
+        let mut clusters = endpoints[1].clusters.to_vec();
+        clusters.push(opentherm::CLUSTER);
+        endpoints[1].clusters = Box::leak(clusters.into_boxed_slice());
+    }
+    for &id in ot_temperatures {
+        endpoints.push(Endpoint::new(id, devices!(DEV_TYPE_TEMPERATURE_SENSOR),
+            clusters!(desc::DescHandler::CLUSTER, identify::CLUSTER, extras::BoilerTemperature::CLUSTER, Labels::CLUSTER)));
+    }
+    for id in radiant_duration.then_some(extras::RADIANT_DURATION).into_iter().chain(dhw_target.then_some(extras::DHW_TARGET)) {
+        endpoints.push(Endpoint::new(id, devices!(DEV_TYPE_MODE_SELECT),
+            clusters!(desc::DescHandler::CLUSTER, Screen::CLUSTER, Labels::CLUSTER)));
+    }
     if has_fan {
         endpoints.push(Endpoint::new(
             FAN,
@@ -977,6 +1014,8 @@ fn data_model<'a, C: NetCtl + NetCtlStatus + ThreadDiag>(
         (extras::THEME, "Home screen theme"),
     ];
     names.extend(switches.iter().map(|s| (s.endpoint, s.name)));
+    names.extend(extras::OT_TEMPERATURES.iter().map(|(id, _, name)| (*id, *name)));
+    names.extend([(extras::RADIANT_DURATION, "True Radiant Max Duration"), (extras::DHW_TARGET, "DHW Target Temperature")]);
     (
         node,
         endpoints::EthSysHandlerBuilder::new()
@@ -1046,6 +1085,14 @@ fn data_model<'a, C: NetCtl + NetCtlStatus + ThreadDiag>(
                 })),
             )
             .chain(
+                |e, c| e == THERMOSTAT && c == opentherm::CLUSTER.id,
+                Async(opentherm::Diagnostics { dataver: Dataver::new_rand(&mut rand), nest: nest.clone() }),
+            )
+            .chain(
+                |e, c| extras::OT_TEMPERATURES.iter().any(|(id, _, _)| *id == e) && c == extras::BoilerTemperature::CLUSTER.id,
+                Async(temperature_measurement::HandlerAdaptor(extras::BoilerTemperature { dataver: Dataver::new_rand(&mut rand), nest: nest.clone() })),
+            )
+            .chain(
                 |e, c| e == BATTERY && c == Battery::CLUSTER.id,
                 Async(power_source::HandlerAdaptor(Battery {
                     dataver: Dataver::new_rand(&mut rand),
@@ -1100,7 +1147,7 @@ fn data_model<'a, C: NetCtl + NetCtlStatus + ThreadDiag>(
             )
             .chain(
                 |e, c| {
-                    matches!(e, extras::SCREEN_TIMEOUT | extras::SCREEN_BRIGHTNESS | extras::THEME)
+                    matches!(e, extras::SCREEN_TIMEOUT | extras::SCREEN_BRIGHTNESS | extras::THEME | extras::RADIANT_DURATION | extras::DHW_TARGET)
                         && c == Screen::CLUSTER.id
                 },
                 Async(mode_select::HandlerAdaptor(Screen {

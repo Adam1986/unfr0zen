@@ -45,6 +45,15 @@ pub const SCREEN_TIMEOUT: u16 = 48;
 pub const SCREEN_BRIGHTNESS: u16 = 49;
 /// The home screen theme, with -themes.
 pub const THEME: u16 = 50;
+pub const TRUE_RADIANT: u16 = 51;
+pub const RADIANT_DURATION: u16 = 52;
+pub const DHW_TARGET: u16 = 53;
+pub const OT_TEMPERATURES: &[(u16, &str, &str)] = &[
+    (60, "opentherm_requested_flow_temperature", "Requested Supply Temperature"),
+    (61, "opentherm_flow_temperature", "Boiler Flow Temperature"),
+    (62, "opentherm_return_temperature", "Boiler Return Temperature"),
+    (63, "opentherm_dhw_temperature", "DHW Temperature"),
+];
 
 /// The screen timeout's choices, seconds: presets of MQTT's number.
 const SCREEN_SECONDS: [i64; 8] = [10, 15, 30, 45, 60, 120, 300, 600];
@@ -91,6 +100,11 @@ pub fn switches(nest: &Nest) -> Vec<Switch> {
     }
     let mut switches: Vec<_> =
         all.into_iter().zip(SWITCHES..).map(|((key, name), endpoint)| Switch { endpoint, key, name }).collect();
+    // Filter after assigning the legacy endpoint numbers; never shift existing switches.
+    if bridge::true_radiant_supported(&view.dev) {
+        if !view.shared_flag("can_cool") { switches.retain(|s| s.key != "preconditioning_enabled"); }
+        switches.push(Switch { endpoint: TRUE_RADIANT, key: "radiant_control_enabled", name: "True Radiant" });
+    }
     if view.device_flag("has_hot_water_control") {
         let hot_water = [("hot_water_boost", "Hot water boost"), ("hot_water_schedule", "Hot water schedule")];
         switches.extend(hot_water.into_iter().zip(HOT_WATER_SWITCHES..).map(|((key, name), endpoint)| Switch {
@@ -935,6 +949,18 @@ impl Screen {
                 let presets = crate::brightness::PERCENTS.step_by(10).map(|p| (format!("{p}%"), p)).collect();
                 Ok(ScreenSetting::presets("Screen brightness", "screen_brightness", presets, self.nest.brightness().0))
             }
+            RADIANT_DURATION => {
+                let view = self.nest.view();
+                let value = bridge::true_radiant_duration(&view.dev).map(|h| h as i64);
+                let presets = (0..=5).map(|h| (format!("{h} h"), h)).collect();
+                Ok(ScreenSetting::presets("True Radiant Max Duration", "true_radiant_max_duration", presets, value))
+            }
+            DHW_TARGET => {
+                let view = self.nest.view();
+                let value = view.device_number("hot_water_temperature").filter(|t| t.fract() == 0.0).map(|t| t as i64);
+                let presets = (40..=65).map(|t| (format!("{t} °C"), t)).collect();
+                Ok(ScreenSetting::presets("DHW Target Temperature", "hot_water_temperature", presets, value))
+            }
             THEME => {
                 let themes = self.nest.bridge.themes().ok_or(ErrorCode::NotFound)?;
                 let (offered, shown) = (themes.offered(), themes.shown());
@@ -1675,5 +1701,29 @@ mod tests {
         assert_eq!(read(SWITCHES), [("ha_entitylabel".to_string(), "Auto-Schedule".to_string())]);
         assert_eq!(read(BACKPLATE)[0].1, "Backplate temperature");
         assert!(read(SWITCHES + 1).is_empty());
+    }
+}
+
+/// Read-only temperature endpoints use actual measured values, not the setpoint.
+pub struct BoilerTemperature {
+    pub dataver: Dataver,
+    pub nest: Arc<Nest>,
+}
+
+impl temperature_measurement::ClusterHandler for BoilerTemperature {
+    const CLUSTER: Cluster<'static> = temperature_measurement::FULL_CLUSTER.with_attrs(with!(required));
+    dataver!();
+
+    fn measured_value(&self, ctx: impl ReadContext) -> Result<Nullable<i16>, Error> {
+        let (_, key, _) = OT_TEMPERATURES.iter().find(|(e, _, _)| *e == ctx.attr().endpoint_id)
+            .ok_or(ErrorCode::NotFound)?;
+        let value = self.nest.view().shown_centi(key).filter(|t| (-4000..=12000).contains(t));
+        Ok(Nullable::new(value))
+    }
+    fn min_measured_value(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, Error> {
+        Ok(Nullable::some(-4000))
+    }
+    fn max_measured_value(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, Error> {
+        Ok(Nullable::some(12000))
     }
 }

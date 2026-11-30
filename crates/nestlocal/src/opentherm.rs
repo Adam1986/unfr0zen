@@ -152,16 +152,16 @@ pub struct Watch {
     capabilities: AtomicU8,
     discovery_ready: AtomicBool,
     cleanup_done: AtomicBool,
-    listeners: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
+    listeners: Mutex<std::collections::BTreeMap<&'static str, Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl Watch {
-    pub fn on_change(&self, f: impl Fn() + Send + Sync + 'static) {
-        self.listeners.lock().unwrap().push(Box::new(f));
+    pub fn on_change(&self, transport: &'static str, f: impl Fn() + Send + Sync + 'static) {
+        self.listeners.lock().unwrap().insert(transport, Box::new(f));
     }
 
     fn notify(&self) {
-        for f in self.listeners.lock().unwrap().iter() { f(); }
+        for f in self.listeners.lock().unwrap().values() { f(); }
     }
 
     pub fn shown(&self) -> Fields {

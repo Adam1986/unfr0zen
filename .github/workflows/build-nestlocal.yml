@@ -93,6 +93,13 @@ jobs:
       - name: Test True Radiant equipment discovery and commands
         run: cargo test --locked -p nestlocal --bin nestlocal true_radiant
 
+      - name: Test Zigbee and Matter regression cases
+        run: |
+          cargo test --locked -p nestlocal --bin nestlocal zigbee::
+          cargo test --locked -p nestlocal --bin nestlocal matter::
+          node --check integrations/zigbee2mqtt/nest-learning-thermostat.mjs
+          node --test integrations/zigbee2mqtt/nest-learning-thermostat.test.mjs
+
       - name: Test upstream update and schedule logic
         run: |
           cargo test --locked -p nestlocal --bin nestlocal update::tests
@@ -129,6 +136,7 @@ jobs:
           sh -n testing/opentherm/remote-deploy.sh
           sh -n testing/opentherm/deploy.sh
           cp testing/opentherm/* build/
+          cp integrations/zigbee2mqtt/nest-learning-thermostat.mjs build/
 
       - name: Upload Nestlocal artifact
         uses: actions/upload-artifact@v4
@@ -142,5 +150,6 @@ jobs:
             build/deploy.sh
             build/deploy.ps1
             build/README.md
+            build/nest-learning-thermostat.mjs
           if-no-files-found: error
           retention-days: 14
