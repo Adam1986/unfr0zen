@@ -1600,6 +1600,32 @@ mod tests {
     }
 
     #[test]
+    fn opentherm_and_radiant_shape_preserves_unrelated_endpoint_ids() {
+        let base = nest(crate::fields! {}, crate::fields! {"can_heat" => true});
+        let unit = nest(crate::fields! {
+            "heat_link_heat_type" => "opentherm", "radiant_control_enabled" => false,
+            "max_nighttime_preconditioning_seconds" => 7200,
+            "boiler_type" => "combi", "has_hot_water_temperature" => true, "hot_water_temperature" => 52
+        }, crate::fields! {"can_heat" => true});
+        let shape = Shape::of(&unit);
+        let ids = shape.endpoints(false, false);
+        assert!(shape.opentherm && shape.radiant_duration && shape.dhw_target);
+        assert!(!ids.contains(&13));
+        assert!(ids.contains(&extras::TRUE_RADIANT) && ids.contains(&extras::RADIANT_DURATION) && ids.contains(&extras::DHW_TARGET));
+        assert!(ids.contains(&60) && ids.contains(&61));
+        assert!(!ids.contains(&62) && !ids.contains(&63));
+        assert_eq!(shape.switches.iter().find(|s| s.key == "away_temperature_low_enabled").unwrap().endpoint,
+            Shape::of(&base).switches.iter().find(|s| s.key == "away_temperature_low_enabled").unwrap().endpoint);
+        unit.bridge.opentherm.learn_capabilities(crate::opentherm::capability_bits(&crate::fields! {"opentherm_return_temperature" => 40}));
+        let after = Shape::of(&unit);
+        assert!(after.endpoints(false,false).contains(&62));
+        assert!(shape.grows_into(&after,false,false));
+        let node = node_for_network(shape.has_fan, shape.equipment, shape.hot_water, &shape.switches,
+            shape.themes,false,false,shape.opentherm,shape.radiant_duration,shape.dhw_target,&shape.ot_temperatures);
+        assert!(node.endpoints.iter().find(|e| e.id == THERMOSTAT).unwrap().clusters.iter().any(|c| c.id == opentherm::CLUSTER.id));
+    }
+
+    #[test]
     fn endpoints_follow_the_equipment() {
         let ids = |has_fan: bool, dev: Fields, sh: Fields| {
             let unit = nest(dev, sh);

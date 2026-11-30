@@ -917,6 +917,7 @@ mod tests {
                 false,
                 false,
                 true,
+                false, false, false, &[],
             )
             .endpoints
             .iter()

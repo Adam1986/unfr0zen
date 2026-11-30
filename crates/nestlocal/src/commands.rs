@@ -443,10 +443,18 @@ impl Bridge {
                 device(fields! {"eco" => Value::Object(eco)})
             }
 
+            "preconditioning_enabled" => {
+                let radiant = self.store.get(&format!("device.{}", self.serial))
+                    .is_some_and(|d| crate::bridge::true_radiant_supported(&d.value));
+                let cool = self.store.get(&format!("shared.{}", self.serial))
+                    .is_some_and(|s| crate::json::truthy(s.value.get("can_cool")));
+                if radiant && !cool { return Err("Early-On is not supported by radiant-only equipment".into()); }
+                device(fields! {name => on_off(arg)?})
+            }
+
             "learning_mode"
             | "auto_away_enable"
             | "sunlight_correction_enabled"
-            | "preconditioning_enabled"
             | "away_temperature_low_enabled"
             | "away_temperature_high_enabled"
             | "target_humidity_enabled"

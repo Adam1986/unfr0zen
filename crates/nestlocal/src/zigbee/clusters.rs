@@ -1226,6 +1226,31 @@ mod tests {
     }
 
     #[test]
+    fn opentherm_and_true_radiant_endpoints_are_capability_gated() {
+        let n = nest(fields! {
+            "heat_link_heat_type" => "opentherm", "radiant_control_enabled" => false,
+            "max_nighttime_preconditioning_seconds" => 7200,
+            "boiler_type" => "combi", "has_hot_water_temperature" => true, "hot_water_temperature" => 52
+        }, fields! {"can_heat" => true});
+        assert!(n.has(1, OPENTHERM));
+        assert!(!n.has(13, BINARY_OUTPUT));
+        assert!(n.has(48, BINARY_OUTPUT));
+        assert!(n.has(49, ANALOG_OUTPUT));
+        assert!(n.has(50, ANALOG_OUTPUT));
+        assert_eq!(n.read(49, ANALOG_OUTPUT, 0x0055), Some(Value::F32(2.0)));
+        assert_eq!(n.read(50, ANALOG_OUTPUT, 0x0055), Some(Value::F32(52.0)));
+        assert_eq!(n.read(1, OPENTHERM, 1), Some(Value::Str("null".into())));
+        assert_eq!(n.write(1, OPENTHERM, 1, Value::Str("55".into())), status::READ_ONLY);
+        assert_eq!(n.write(49, ANALOG_OUTPUT, 0x0055, Value::F32(2.5)), status::INVALID_VALUE);
+        assert_eq!(n.write(49, ANALOG_OUTPUT, 0x0055, Value::F32(6.0)), status::INVALID_VALUE);
+        assert_eq!(n.write(13, BINARY_OUTPUT, 0x0055, Value::Bool(true)), status::INVALID_VALUE);
+        let forced = nest(fields! {"heater_delivery" => "forced-air"}, fields! {"can_heat" => true});
+        assert!(forced.has(13, BINARY_OUTPUT));
+        assert!(!forced.has(48, BINARY_OUTPUT));
+        assert!(!forced.has(1, OPENTHERM));
+    }
+
+    #[test]
     fn endpoints_follow_the_equipment() {
         let ids = |n: &Nest| n.endpoints.iter().map(|e| e.id).collect::<Vec<_>>();
         let n = nest(fields! {}, fields! {"can_heat" => true});

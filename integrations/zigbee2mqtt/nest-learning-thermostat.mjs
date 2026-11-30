@@ -713,6 +713,13 @@ const set = {
   outputs: {
     key: Object.keys(OUTPUTS),
     convertSet: async (entity, key, value, meta) => {
+      if (key === "true_radiant_max_duration" || key === "hot_water_temperature") {
+        const [min, max] = key === "true_radiant_max_duration" ? [0,5] : [40,65];
+        if (typeof value === "boolean" || value === null || (typeof value === "string" && !value.trim()) ||
+            !Number.isInteger(Number(value)) || Number(value) < min || Number(value) > max) {
+          throw new Error(`Invalid ${key}: expected a whole number from ${min} to ${max}`);
+        }
+      }
       await meta.device.getEndpoint(OUTPUTS[key]).write("genAnalogOutput", { presentValue: Number(value) });
       return { state: { [key]: Number(value) } };
     },
