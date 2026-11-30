@@ -4,7 +4,6 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - feature/opentherm-public-testing
       - main
   pull_request:
     branches: [main]
@@ -176,12 +175,12 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: opentherm-testing-v0.6.1-1
+      group: opentherm-testing-v0.6.1-2
       cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      RELEASE_TAG: opentherm-testing-v0.6.1-1
+      RELEASE_TAG: opentherm-testing-v0.6.1-2
     steps:
       - name: Download tested build
         uses: actions/download-artifact@v4
@@ -207,13 +206,15 @@ jobs:
 
           Requires an existing official Unfr0zen v0.6.1 installation on a third-generation Nest with SSH enabled. Do not run this ZIP through the standard USB installer or use it as an OTA update.
 
-          Read the included README.md and the [manual installation and rollback guide](https://github.com/Adam1986/unfr0zen/blob/opentherm-testing-v0.6.1-1/testing/opentherm/README.md) first.
+          Read the included README.md and the [manual installation and rollback guide](https://github.com/Adam1986/unfr0zen/blob/opentherm-testing-v0.6.1-2/testing/opentherm/README.md) first.
 
           Includes the checksummed ARMv7 daemon, Windows/Linux deployment and rollback scripts, Zigbee2MQTT converter and experimental Home Assistant Matter companion. MQTT is not required for Zigbee or Matter testing. Maximum supply temperature control is excluded.
+
+          New in testing 2: run the Windows or Linux deployment script without an IP argument, enter the Nest address when prompted, wake the thermostat and let the installer temporarily suspend and restore sleep. Password pre-entry is used only if the local helper is available; otherwise standard SSH authentication works without extra dependencies.
 
           Automated tests passed; physical validation of this candidate and its rollback remains outstanding. Report findings in [GitHub Issues](https://github.com/Adam1986/unfr0zen/issues).
           NOTES
           gh release create "$RELEASE_TAG" "$asset" "$asset.sha256" \
             --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "OpenTherm & True Radiant testing 1 (v0.6.1 based)" \
+            --title "OpenTherm & True Radiant testing 2 (v0.6.1 based)" \
             --notes-file release-notes.md

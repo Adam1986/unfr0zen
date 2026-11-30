@@ -11,7 +11,7 @@
 
 - Already running official Unfr0zen v0.6.1 on a Gen 3 Nest, with SSH enabled? Follow the manual guide.
 - Not yet running official Unfr0zen v0.6.1? Use the [official upstream release](https://github.com/unfr0zen/unfr0zen/releases/tag/v0.6.1) and [official installation guide](https://unfr0zen.com/install/) first.
-- [Download the experimental testing pre-release package](https://github.com/Adam1986/unfr0zen/releases/tag/opentherm-testing-v0.6.1-1) once published. Until then, see [successful ARMv7 builds](https://github.com/Adam1986/unfr0zen/actions/workflows/build-nestlocal.yml).
+- [Download the experimental testing pre-release package](https://github.com/Adam1986/unfr0zen/releases/tag/opentherm-testing-v0.6.1-2) (testing 2). For development artifacts only, see [successful ARMv7 builds](https://github.com/Adam1986/unfr0zen/actions/workflows/build-nestlocal.yml).
 
 The ZIP includes the ARMv7 nestlocal daemon, SHA-256 checksum, source commit, Windows and Linux SSH deployment and rollback scripts, instructions, Zigbee2MQTT converter and experimental Home Assistant Matter companion. It contains no USB installer or OTA firmware bundle. The scripts replace only the daemon and verify the original backup; they do not apply native firmware patches.
 
