@@ -111,3 +111,19 @@ python3 testing/opentherm-supply/package-public.py CI_ARTIFACT.zip PRIVATE_JOURN
 ```
 
 This verifies the source commit and explicitly reviewed daemon checksum, creates the forward-only recipe locally, whitelists user-facing files and writes the ZIP and checksum. It does not upload anything. The original journal, native executable and developer-only scripts are excluded. Do not publish until the forward-only reconstruction has been validated on a real installation and the replacement payload's redistribution terms have been reviewed. The public recipe contains replacement bytes derived from the open-source native builder, relocated addresses and menu edits; removal of original undo bytes is not by itself legal clearance.
+
+## Local generation migration (development)
+
+`local_native.py` and `native-profile.json` implement the restricted 6.4-8
+builder without a precomputed recipe. CI links the two open-source objects
+and requires their reviewed object and payload SHA-256 values. The profile
+contains only native addresses, ABI/layout constants and checksums; original
+bytes, payload bytes and journals are not included. The menu and ELF header
+edits are generated from the local stock image. The exact installed image,
+managed candidate and expanded UFP1 journal hashes remain release gates.
+The existing installers remain unchanged until both local implementations
+are integrated and tested. Optional private offline test (do not upload stock):
+
+```sh
+python3 testing/opentherm-supply/test-local-native.py NORMAL_OBJECT MANAGED_OBJECT PRIVATE_STOCK
+```

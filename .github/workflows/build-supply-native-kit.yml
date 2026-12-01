@@ -47,6 +47,8 @@ jobs:
           cp testing/opentherm-supply/README.md kit/README.md
           git rev-parse HEAD > kit/source-commit.txt
           (cd kit && sha256sum nlclient-patch-tool normal/custom-screen.o managed/managed-custom-screen.o > SHA256SUMS)
+      - name: Verify local script linker against reviewed objects
+        run: python3 testing/opentherm-supply/test-local-native.py kit/normal/custom-screen.o kit/managed/managed-custom-screen.o
       - uses: actions/upload-artifact@v4
         with:
           name: supply-native-preparation-linux
