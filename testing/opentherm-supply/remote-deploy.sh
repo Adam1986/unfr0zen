@@ -114,7 +114,7 @@ stop_if_running() {
 # Mode-4 heartbeat is 4 little-endian u32s: magic, pid, time, mode.
 worker_ready() {
     wr_attempt=0
-    while [ "$wr_attempt" -lt 45 ]; do
+    while [ "$wr_attempt" -lt 5 ]; do
         if regular "$run/ot-supply.ready"; then
             set -- $(od -An -tu4 -v "$run/ot-supply.ready")
             if [ "$#" -eq 4 ] && [ "$1" = 827479127 ] && [ "$4" = 4 ] &&
@@ -143,8 +143,8 @@ restore_original() {
     replace_file "$backup/nlclient.undo.gz" "$journal" "$vb_j" 600 &&
     replace_file "$backup/nestlocal" "$daemon" "$official" 755 || return 1
     sync
-    monit_action start nestlocal && monit_action start nlclient &&
-        healthy_pair "$stock_native" "$official"
+    match "$native" "$stock_native" && match "$daemon" "$official" &&
+        match "$journal" "$vb_j" && absent "$opt"
 }
 # Monit actions are asynchronous and serialized globally.
 monit_action() {
@@ -194,15 +194,44 @@ restore_sleep() {
     echo "WARNING: run monit start nlsleepd manually after checking deployment status" >&2
     return 1
 }
+# Capture evidence before rollback or reboot; never remove native screen guards.
+capture_diagnostics() {
+    cd_dir=$1
+    [ -d "$cd_dir" ] && [ ! -L "$cd_dir" ] || return 1
+    cd_log=$(mktemp "$cd_dir/startup-diagnostics.XXXXXX") || return 1
+    {
+        date
+        monit summary
+        for svc in nlclient nestlocal nlsleepd; do
+            echo "---- $svc ----"
+            for pid in $(pidof "$svc" 2>/dev/null); do
+                readlink "/proc/$pid/exe" || true
+                sha256sum "/proc/$pid/exe" || true
+            done
+        done
+        sha256sum "$native" "$daemon" "$journal" || true
+        ls -lah "$run" /var/run/unfr0zen-screen* 2>/dev/null || true
+        if regular "$run/ot-supply.ready"; then od -An -tu4 -v "$run/ot-supply.ready"; fi
+        tail -120 /media/log/messages 2>/dev/null || true
+        tail -80 /media/log/nlclient 2>/dev/null || true
+    } > "$cd_log" 2>&1
+    echo "Diagnostic snapshot: $cd_log"
+}
+# Monit preserves monitoring state. Re-enable its monitoring in normal
+# boot order, but do not require the applications to start in this SSH
+# session with nlsleepd stopped. The next boot is a separate health gate.
+restore_monitoring() {
+    monit_action monitor nlsleepd || return 1
+    sleep_restore=0
+    monit_action monitor nestlocal && monit_action monitor nlclient
+}
 # A successful command means reboot has been scheduled, not that boot
 # or integration reconnection has already completed.
 schedule_reboot() {
     reboot_log=$base/opentherm-reboot.log
     echo "Scheduling normal thermostat reboot"
-    # Restore monitoring before reboot (Monit may persist its state).
-    # Keep cleanup armed until the reboot worker has been launched.
-    restore_sleep || return 1
-    sleep_restore=0
+    # Re-enable monitoring, not a synchronous live restart.
+    restore_monitoring || return 1
     # Delay only to let the SSH command return its exit status. Never use -f.
     nohup sh -c '
         sleep 3
@@ -221,21 +250,25 @@ cleanup() {
     rc=$?
     trap - 0 HUP INT TERM
     if [ "$rc" -ne 0 ] && [ "$stopping" = 1 ] && [ "$verified" = 0 ]; then
-        echo "Operation failed; attempting restoration of official software" >&2
+        echo "Operation failed; capturing diagnostics before recovery" >&2
+        if [ -d "$backup" ] && [ ! -L "$backup" ]; then capture_diagnostics "$backup" || true; fi
         if [ "$mutating" = 1 ]; then
             if ! restore_original; then
                 echo "RECOVERY FAILED: preserve $backup and $stage; lock retained at $lock. Use local recovery." >&2
                 restore_sleep || true
                 exit 1
             fi
-            echo "Official executables and journal restored; temperature setting itself was not changed by recovery." >&2
+            echo "Official files restored and verified on disk; normal reboot required for process verification." >&2
         else
-            if ! monit_action start nestlocal || ! monit_action start nlclient; then
-                echo "Could not restart services; preserve $backup and $stage; lock retained." >&2
-                restore_sleep || true
-                exit 1
-            fi
+            echo "No binary replacements made; normal reboot required after service stop." >&2
         fi
+        if ! schedule_reboot; then
+            echo "Recovery files retained; monitoring/reboot request failed. Keep lock and use local recovery." >&2
+            restore_sleep || true
+            exit 1
+        fi
+        echo "Recovery reboot scheduled; verify official operation after boot. Lock retained for review." >&2
+        exit "$rc"
     fi
     restore_sleep || rc=1
     if [ "$rc" -eq 0 ] && [ -n "$stage" ]; then rm -rf "$stage" || rc=1; fi
@@ -260,7 +293,26 @@ done
 awk '$2=="/" && $4 ~ /(^|,)rw(,|$)/ {ok=1} END {exit !ok}' /proc/mounts || die "root must already be writable"
 official=$(awk '$2=="bin/nestlocal" {print $1}' "$base/manifest")
 valid_hash "$official" || die "invalid official daemon manifest"
-case "$operation" in install|rollback) ;; *) die "unknown operation";; esac
+case "$operation" in install|rollback|verify) ;; *) die "unknown operation";; esac
+if [ "$operation" = verify ]; then
+    # Read-only, after a normal boot. Do not stop sleep, enable writes, or
+    # modify backups. A short lived SSH session is enough for a snapshot.
+    absent "$lock" || die "deployment/recovery lock present"
+    verify_backup || die "verified pilot backup not found"
+    match "$native" "$new_native" && match "$daemon" "$vb_test" &&
+        match "$journal" "$new_journal" || die "managed files do not match the recorded pilot"
+    absent "$opt" || die "expected read-only pilot; opt-in unexpectedly present"
+    no_pending || die "unresolved supply command"
+    monit summary
+    echo "Verified managed native and daemon files and journal."
+    running_image nlclient "$native" "$new_native" || die "native process not verified"
+    running_image nestlocal "$daemon" "$vb_test" || die "daemon process not verified"
+    monit summary | grep -q "Process 'nlsleepd' *Running" || die "sleep service not running"
+    absent /var/run/unfr0zen-screen.attempt || die "screen startup guard present"
+    worker_ready || die "managed worker heartbeat not verified"
+    echo "POSTBOOT VERIFIED: read-only pilot, worker live, supply writes remain disabled"
+    exit 0
+fi
 mkdir -m 700 "$lock" || die "deployment or recovery lock exists; investigate before retrying"
 locked=1
 no_pending || die "unresolved supply command; preserve runtime evidence and review locally"
@@ -361,17 +413,11 @@ install)
     replace_file "$stage/files/nlclient.undo.gz" "$journal" "$new_journal" 600 || die "journal replacement failed"
     replace_file "$stage/files/nestlocal-armv7" "$daemon" "$expected" 755 || die "daemon replacement failed"
     sync
-    # Start the candidate without the opt-in: no supply commands are accepted
-    # before verification. SupplyControl loads the marker only at daemon startup.
-    monit_action start nestlocal && monit_action start nlclient || die "could not start managed services"
-    healthy_pair "$new_native" "$expected" || die "managed services failed health check"
-    worker_ready || die "managed worker heartbeat not verified"
-    match "$journal" "$new_journal" || die "journal changed"
-    absent "$opt" || die "unexpected opt-in marker"
-    printf '1 100\n' > "$opt"
-    chmod 600 "$opt"
-    sync
-    echo "Managed worker verified; write control becomes available after reboot."
+    # No opt-in on the first boot. Prove a cold start of the candidate
+    # before a later, separately confirmed write-enablement step.
+    match "$native" "$new_native" && match "$daemon" "$expected" &&
+        match "$journal" "$new_journal" && absent "$opt" || die "installed file verification failed"
+    echo "Managed files verified on disk; writes remain disabled until postboot validation."
     ;;
 rollback)
     mutating=1
@@ -383,4 +429,4 @@ stopping=0
 echo "VERIFIED: $operation; backup retained at $backup"
 sync
 schedule_reboot || die "verified files installed; normal reboot could not be scheduled"
-echo "SUCCESS: $operation verified; reboot pending. Verify physical thermostat and integration after boot."
+echo "FILES VERIFIED: $operation; reboot pending. Verify physical thermostat and integration after boot."

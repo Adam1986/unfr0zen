@@ -51,3 +51,12 @@ ln -s "$tmp/source" "$opt"
 if archive_legacy_opt; then exit 1; fi
 [ -L "$opt" ]
 echo "Legacy opt-in validation and preservation tests passed"
+
+# Reboot setup must re-enable monitoring rather than demand a live startup.
+actions=$tmp/actions
+monit_action() { printf '%s %s\n' "$1" "$2" >> "$actions"; }
+sleep_restore=1
+restore_monitoring
+[ "$sleep_restore" = 0 ]
+[ "$(cat "$actions")" = "$(printf 'monitor nlsleepd\nmonitor nestlocal\nmonitor nlclient')" ]
+echo "Normal-boot monitoring order test passed"

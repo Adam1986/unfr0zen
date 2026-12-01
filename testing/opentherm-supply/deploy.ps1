@@ -1,4 +1,5 @@
-param([switch]$Rollback)
+param([switch]$Rollback,[switch]$Verify)
+if ($Rollback -and $Verify) { throw 'Choose rollback or verification, not both.' }
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $dir=$PSScriptRoot
@@ -54,8 +55,8 @@ function Get-CurrentNative([string]$Ip,[string]$Destination) {
     Remove-Item -LiteralPath $archive
 }
 $archiveBytes=0; $expected='0'*64; $originalJournal='0'*64; $staging=$null
-$operation=if ($Rollback) {'rollback'} else {'install'}
-if (!$Rollback) {
+$operation=if ($Rollback) {'rollback'} elseif ($Verify) {'verify'} else {'install'}
+if ($operation -eq 'install') {
     Write-Host 'Pilot only: official Unfr0zen v0.6.1, reviewed 6.4-8 native image, OpenTherm, MQTT for write control.'
     Write-Host 'Restore the standard OpenTherm test to official v0.6.1 first. Disable any automations that could change supply temperature.'
     if ((Read-Host 'Type BACKUP to confirm a verified NAND backup of THIS thermostat and physical recovery access') -cne 'BACKUP') { return }
@@ -67,9 +68,9 @@ if (!$Rollback) {
     Write-Host 'Using the Nest Pro Setup setting range (1-100 C). Your current maximum is unchanged.'
 }
 do { $ip=(Read-Host 'Nest IP address').Trim() } until (Valid-IP $ip)
-$confirm=if ($Rollback) {'ROLLBACK'} else {'DEPLOY'}
+$confirm=if ($Rollback) {'ROLLBACK'} elseif ($Verify) {'VERIFY'} else {'DEPLOY'}
 try {
-    if (!$Rollback) {
+    if ($operation -eq 'install') {
         $staging=Join-Path ([IO.Path]::GetTempPath()) ('ot-supply-'+[guid]::NewGuid().ToString('N'))
         [void](New-Item -ItemType Directory -Path $staging)
         Get-CurrentNative $ip $staging
@@ -98,12 +99,14 @@ try {
     $info.Arguments="-T -o ConnectTimeout=15 root@$ip " + (Quote-Native $remote)
     $info.UseShellExecute=$false
     $info.RedirectStandardInput=$true
-    Write-Host 'A successful operation reboots the thermostat. Wake the Nest now and authenticate promptly.'
+    if ($Verify) { Write-Host 'Read-only postboot checks. No services stopped or files changed.' }
+    else { Write-Host 'A successful operation reboots the thermostat. Writes remain disabled during this pilot.' }
+    Write-Host 'Wake the Nest now and authenticate promptly.'
     [void](Read-Host 'Press Enter when awake')
     $p=[Diagnostics.Process]::Start($info)
     $failed=$false
     try {
-        if (!$Rollback) {
+        if ($operation -eq 'install') {
             $stream=[IO.File]::OpenRead($archive)
             try { $stream.CopyTo($p.StandardInput.BaseStream) } catch { $failed=$true } finally { $stream.Dispose() }
         }
