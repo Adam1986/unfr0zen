@@ -57,7 +57,7 @@ function Get-CurrentNative([string]$Ip,[string]$Destination) {
 $archiveBytes=0; $expected='0'*64; $originalJournal='0'*64; $managedJournal='0'*64; $staging=$null
 $operation=if ($Rollback) {'rollback'} elseif ($Verify) {'verify'} elseif ($Enable) {'enable'} else {'install'}
 if ($operation -eq 'install') {
-    Write-Host 'Experimental maximum supply control: official Unfr0zen v0.6.1, reviewed 6.4-8 native image, OpenTherm, MQTT for write control.'
+    Write-Host 'Experimental maximum supply control: official Unfr0zen v0.6.1, reviewed 6.4-8 native image, OpenTherm, MQTT/Zigbee/Matter controls.'
     Write-Host 'Official v0.6.1 or reviewed OpenTherm public testing r5 supported directly. Disable supply-temperature automations first.'
     if ((Read-Host 'Type BACKUP to confirm a verified NAND backup of THIS thermostat and physical recovery access') -cne 'BACKUP') { return }
     $patch=Join-Path $dir 'nlclient-6.4-8.recipe'

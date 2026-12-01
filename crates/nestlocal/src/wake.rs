@@ -202,7 +202,7 @@ pub fn start(
     tokio::spawn(run(wake, matter, zigbee, iface, Arc::new(on_wake)));
 }
 
-/// What else holds the unit awake: the MQTT connection, for now (start).
+/// What else holds the unit awake: MQTT, updates and managed native commands.
 type Holding = Box<dyn Fn() -> bool + Send + Sync>;
 static HOLDING: std::sync::OnceLock<Holding> = std::sync::OnceLock::new();
 
@@ -460,7 +460,7 @@ impl SleepClient {
         if let Some(conn) = self.wake.as_ref().and_then(|w| w.conn()) {
             report(&self.bus, conn.remote).await;
         }
-        if crate::thread_sleep::blocked() || (self.zigbee && crate::zigbee::wakeup::pending()) {
+        if holding() || crate::thread_sleep::blocked() || (self.zigbee && crate::zigbee::wakeup::pending()) {
             return (ENTITY_PATH.into(), false);
         }
         let iface = self.iface.clone();

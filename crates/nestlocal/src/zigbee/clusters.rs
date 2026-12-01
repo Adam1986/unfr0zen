@@ -1264,6 +1264,8 @@ mod tests {
             "boiler_type" => "combi", "has_hot_water_temperature" => true, "hot_water_temperature" => 52
         }, fields! {"can_heat" => true});
         assert!(n.has(1, OPENTHERM));
+        assert!(!n.has(SUPPLY_TARGET_ENDPOINT, ANALOG_OUTPUT));
+        assert_eq!(n.write_analog_output(SUPPLY_TARGET_ENDPOINT, 0x0055, Value::F32(55.0)), status::INVALID_VALUE);
         assert!(!n.has(13, BINARY_OUTPUT));
         assert!(n.has(48, BINARY_OUTPUT));
         assert!(n.has(49, ANALOG_OUTPUT));

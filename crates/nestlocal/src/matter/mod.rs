@@ -1614,6 +1614,8 @@ mod tests {
         let shape = Shape::of(&unit);
         let ids = shape.endpoints(false, false);
         assert!(shape.opentherm && shape.radiant_duration && shape.dhw_target);
+        assert!(!shape.supply_target && !ids.contains(&extras::SUPPLY_TARGET));
+        assert!(ids.contains(&64), "Pro Setup maximum readback has its own stable endpoint");
         assert!(!ids.contains(&13));
         assert!(ids.contains(&extras::TRUE_RADIANT) && ids.contains(&extras::RADIANT_DURATION) && ids.contains(&extras::DHW_TARGET));
         assert!(ids.contains(&60) && ids.contains(&61));
@@ -1627,6 +1629,10 @@ mod tests {
         let node = node_for_network(shape.has_fan, shape.equipment, shape.hot_water, &shape.switches,
             shape.themes,false,false,shape.opentherm,shape.radiant_duration,shape.dhw_target,shape.supply_target,&shape.ot_temperatures);
         assert!(node.endpoints.iter().find(|e| e.id == THERMOSTAT).unwrap().clusters.iter().any(|c| c.id == opentherm::CLUSTER.id));
+        let managed = node_for_network(shape.has_fan, shape.equipment, shape.hot_water, &shape.switches,
+            shape.themes,false,false,shape.opentherm,shape.radiant_duration,shape.dhw_target,true,&shape.ot_temperatures);
+        assert!(managed.endpoints.iter().any(|ep| ep.id == extras::SUPPLY_TARGET));
+        assert!(node.endpoints.iter().all(|ep| managed.endpoints.iter().any(|other| other.id == ep.id)));
     }
 
     #[test]

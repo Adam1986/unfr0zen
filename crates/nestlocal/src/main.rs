@@ -383,8 +383,10 @@ async fn run(config: flags::Config) {
         }
     }
     if !config.wake_iface.is_empty() {
+        // Native managed transactions must hold the unit awake on radio-only
+        // installations too. Keep MQTT's wake callback separately gated.
+        let holding = integration.clone();
         let bridge = bridge.clone().filter(|_| broker_port.is_some());
-        let holding = bridge.clone();
         wake::start(
             broker_port,
             config.matter,

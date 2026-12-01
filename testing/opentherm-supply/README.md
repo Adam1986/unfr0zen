@@ -43,7 +43,7 @@ sh deploy.sh
 
 Confirm BACKUP, enter the Nest IP address, wake the display when prompted and authenticate. The script retrieves the current native image and official undo journal over read-only SSH, prepares the patch on your PC, verifies both directions, then asks for DEPLOY. Wake/authenticate again for the transfer. No custom Windows executable is needed. Two SSH connections are normal.
 
-The installer automatically recognises a supported official or r5 installation. It preserves the official backup and records the prior daemon, replaces the verified native/daemon/journal together, enables control and schedules one normal reboot. A successful installation message confirms the files on disk, not completed boot. Check the physical thermostat and heating, then MQTT reconnection and Home Assistant. The maximum supply control becomes available once native readiness is established. No separate enablement script is required.
+The installer automatically recognises a supported official or r5 installation. It preserves the official backup and records the prior daemon, replaces the verified native/daemon/journal together, enables control and schedules one normal reboot. A successful installation message confirms the files on disk, not completed boot. Check the physical thermostat and heating, then the selected integration's reconnection and Home Assistant. The maximum supply control becomes available once native readiness is established. No separate enablement script is required.
 
 ## Test safely
 

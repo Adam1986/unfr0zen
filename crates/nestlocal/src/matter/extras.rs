@@ -1168,6 +1168,14 @@ mod tests {
     }
 
     #[test]
+    fn supply_control_is_absent_without_opt_in() {
+        let unit = nest(crate::fields! {"heat_link_heat_type" => "opentherm"}, crate::fields! {"can_heat" => true});
+        let screen = Screen { dataver: Dataver::new(0), nest: unit.clone() };
+        assert!(screen.setting(SUPPLY_TARGET).is_err());
+        assert!(screen.set(SUPPLY_TARGET, 54).is_err());
+    }
+
+    #[test]
     fn the_screen_timeout_and_brightness_are_presets_else_custom() {
         let unit = nest(crate::fields! {}, crate::fields! {"can_heat" => true});
         let screen = Screen { dataver: Dataver::new(0), nest: unit.clone() };
