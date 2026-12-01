@@ -101,29 +101,6 @@ fn prepare_settings_runtime() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Matter's BLE has the chip and nlclient's own BLE is off: nlclient still
-/// loads firmware into the chip as it starts, so it must find the stand-in.
-#[cfg(target_os = "linux")]
-fn matter_takes_ble(config: &flags::Config) -> bool {
-    config.matter && sensor::port::stock_ble_off().unwrap_or(false)
-}
-
-/// rustls's cryptography: ring, for the server and the broker alike.
-pub fn install_crypto() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-}
-
-/// The hostname, which the unit sets to its serial.
-fn hostname() -> std::io::Result<String> {
-    let mut buf = [0u8; 256];
-    // SAFETY: gethostname writes at most buf.len() bytes into buf.
-    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    Ok(String::from_utf8_lossy(&buf[..len]).into_owned())
-}
-
 /// The processes running `name`.
 pub fn pids(name: &str) -> Vec<i32> {
     let Ok(dir) = std::fs::read_dir("/proc") else {
