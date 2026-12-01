@@ -48,3 +48,19 @@ transaction and rollback with journal preservation, explicit system-specific
 temperature limits and reboot; validate cold boot, worker readiness, normal
 heating, sleep/wake, commanded temperature and rollback. Publish only after
 these gates pass. Native setter return is not a separate Heat Link ACK.
+
+## Script-only native patch application
+
+The first real-device offline preparation succeeded on the reviewed 6.4-8
+native image, with no optional menu sections and cloud blocking enabled.
+The generated journal is not yet bundled. The PowerShell reader applies the
+existing official journal in reverse and the managed journal forward, with
+strict SHA-256 checks, edit bounds, original-byte checks, and reverse
+verification. It does not need a custom Windows executable. The current
+helper is pinned to the observed candidate and journal hashes. It only
+produces local files, and is not a live deployment script. The developer
+patch builder remains available for generating and reviewing future variants.
+
+Do not upload complete native binaries or backup images. The generated
+managed journal contains byte edits and the added native payload, rather
+than a complete executable; review it before packaging.
