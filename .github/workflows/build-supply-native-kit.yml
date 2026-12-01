@@ -16,6 +16,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+          fetch-depth: 0
       - name: Install toolchain
         run: |
           sudo apt-get update
@@ -29,7 +30,8 @@ jobs:
           cargo test --locked -p unfr0zen-core --lib nlclient::tests
           cargo build --locked -p unfr0zen-core --bin nlclient
           mkdir -p kit/normal kit/managed
-          sh platform/common/nlclient/build.sh kit/normal
+          git worktree add --detach /tmp/ot-official-base 5be13d5d6e43a9b519e60489a3350f7510b003e6
+          sh /tmp/ot-official-base/platform/common/nlclient/build.sh "$PWD/kit/normal"
           UNFR0ZEN_OT_SUPPLY_EXPERIMENT=4 sh platform/common/nlclient/build.sh kit/managed
           cp target/debug/nlclient kit/nlclient-patch-tool
           cp testing/opentherm-supply/README.md kit/README.md
