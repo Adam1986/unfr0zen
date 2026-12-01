@@ -5,6 +5,9 @@ ATTR_PATH = f"1/{CLUSTER}/0"
 SERVER_LIST = "1/29/1"
 # name, unit, kind, optional
 FIELDS = {
+    "opentherm_supply_write_ready": ("Supply Temperature Write Ready", None, "bool", True),
+    "opentherm_supply_write_status": ("Supply Temperature Command Status", None, "text", True),
+    "opentherm_supply_write_ready_reason": ("Supply Temperature Write Readiness", None, "text", True),
     "opentherm_modulation": ("Boiler Modulation", "%", "number", False),
     "opentherm_water_pressure": ("CH Water Pressure", "bar", "number", True),
     "opentherm_ch_active": ("Central Heating Active", None, "bool", False),

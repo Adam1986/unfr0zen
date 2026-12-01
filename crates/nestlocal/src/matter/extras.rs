@@ -50,11 +50,13 @@ pub const MOTION: u16 = 51;
 pub const TRUE_RADIANT: u16 = 54;
 pub const RADIANT_DURATION: u16 = 52;
 pub const DHW_TARGET: u16 = 53;
+pub const SUPPLY_TARGET: u16 = 65;
 pub const OT_TEMPERATURES: &[(u16, &str, &str)] = &[
     (60, "opentherm_requested_flow_temperature", "Requested Supply Temperature"),
     (61, "opentherm_flow_temperature", "Boiler Flow Temperature"),
     (62, "opentherm_return_temperature", "Boiler Return Temperature"),
     (63, "opentherm_dhw_temperature", "DHW Temperature"),
+    (64, "opentherm_max_supply_temperature", "Pro Setup Maximum Supply Temperature"),
 ];
 
 /// The screen timeout's choices, seconds: presets of MQTT's number.
@@ -960,6 +962,14 @@ impl Screen {
                 let value = bridge::true_radiant_duration(&view.dev).map(|h| h as i64);
                 let presets = (0..=5).map(|h| (format!("{h} h"), h)).collect();
                 Ok(ScreenSetting::presets("True Radiant Max Duration", "true_radiant_max_duration", presets, value))
+            }
+            SUPPLY_TARGET => {
+                let view = self.nest.view();
+                let (min,max) = self.nest.bridge.supply_limits(&view.dev).ok_or(ErrorCode::NotFound)?;
+                let value = view.state.get("opentherm_max_supply_temperature").and_then(serde_json::Value::as_f64)
+                    .filter(|t| t.fract() == 0.0).map(|t| t as i64);
+                let presets = (min..=max).map(|t| (format!("{t} °C"), t as i64)).collect();
+                Ok(ScreenSetting::presets("Maximum Supply Temperature", crate::opentherm_supply::CONTROL, presets, value))
             }
             DHW_TARGET => {
                 let view = self.nest.view();

@@ -85,6 +85,9 @@ impl Bridge {
         arg: &str,
         expected: Option<crate::schedule::Kind>,
     ) -> Result<(), String> {
+        if name == crate::opentherm_supply::CONTROL {
+            return self.submit_supply(arg).inspect_err(|e| logf!("{from}: supply control: {e}"));
+        }
         let _applying = self.applying.lock().unwrap();
         if name == "theme" {
             let themes = self.themes().ok_or("themes are not installed (-themes)")?;
@@ -1010,7 +1013,9 @@ mod tests {
             ("raw/device", r#"{"boiler_supply_temperature":55,"learning_mode":false}"#),
             ("raw/phoenix", r#"{"boiler_supply_temperature":55}"#),
         ] {
-            assert!(b.apply("mqtt", name, arg).is_err(), "{name} {arg}");
+            for transport in ["mqtt", "zigbee", "matter"] {
+                assert!(b.apply(transport, name, arg).is_err(), "{transport}: {name} {arg}");
+            }
         }
         let after = b.store.get("device.S").unwrap();
         assert_eq!(before.revision, after.revision);

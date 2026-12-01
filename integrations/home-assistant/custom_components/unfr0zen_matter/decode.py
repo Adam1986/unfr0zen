@@ -22,6 +22,8 @@ def decode(raw):
         value = data.get(key)
         if kind == "bool":
             valid = type(value) is bool
+        elif kind == "text":
+            valid = isinstance(value, str) and 0 < len(value) <= 128
         elif kind == "code":
             valid = type(value) is int and 0 <= value <= 0xFFFFFFFF
         elif kind == "timestamp":

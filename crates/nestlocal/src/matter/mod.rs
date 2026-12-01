@@ -347,6 +347,7 @@ struct Shape {
     opentherm: bool,
     radiant_duration: bool,
     dhw_target: bool,
+    supply_target: bool,
     ot_temperatures: Vec<u16>,
 }
 
@@ -355,7 +356,7 @@ impl Shape {
     fn endpoints(&self, thread: bool, external: bool) -> Vec<u16> {
         let all =
             endpoints_for(self.has_fan, self.equipment, self.hot_water, &self.switches, self.themes, thread, external,
-                self.opentherm, self.radiant_duration, self.dhw_target, &self.ot_temperatures);
+                self.opentherm, self.radiant_duration, self.dhw_target, self.supply_target, &self.ot_temperatures);
         all.iter().map(|e| e.id).collect()
     }
 
@@ -379,6 +380,7 @@ impl Shape {
             opentherm: nest.bridge.opentherm_enabled(&view.dev),
             radiant_duration: bridge::true_radiant_supported(&view.dev) && bridge::true_radiant_duration(&view.dev).is_some(),
             dhw_target: nest.bridge.opentherm_enabled(&view.dev) && crate::opentherm::dhw_temperature_supported(&view.dev),
+            supply_target: nest.bridge.supply_limits(&view.dev).is_some(),
             ot_temperatures: if nest.bridge.opentherm_enabled(&view.dev) {
                 extras::OT_TEMPERATURES.iter().filter(|(_, key, _)| nest.bridge.opentherm.measurement_supported(key))
                     .map(|(id, _, _)| *id).collect()
@@ -518,7 +520,7 @@ fn run_network<N: Networks, C: NetCtl + NetCtlStatus + ThreadDiag + NetChangeNot
         shape.themes,
         settings.thread,
         external,
-        shape.opentherm, shape.radiant_duration, shape.dhw_target, &shape.ot_temperatures,
+        shape.opentherm, shape.radiant_duration, shape.dhw_target, shape.supply_target, &shape.ot_temperatures,
     );
     let im = InteractionModel::new_with_net_ctl(
         &matter,
@@ -823,7 +825,7 @@ const THERMOSTAT_ENDPOINT: Endpoint<'static> = thermostat_endpoint!(Equipment::B
 /// its switches).
 #[cfg(test)]
 fn node(has_fan: bool, switches: &[Switch]) -> Node<'static> {
-    node_for_network(has_fan, Equipment::Both, false, switches, false, false, false, false, false, false, &[])
+    node_for_network(has_fan, Equipment::Both, false, switches, false, false, false, false, false, false, false, &[])
 }
 
 fn node_for_network(
@@ -837,9 +839,10 @@ fn node_for_network(
     opentherm: bool,
     radiant_duration: bool,
     dhw_target: bool,
+    supply_target: bool,
     ot_temperatures: &[u16],
 ) -> Node<'static> {
-    let endpoints = endpoints_for(has_fan, equipment, hot_water, switches, themes, thread, external, opentherm, radiant_duration, dhw_target, ot_temperatures);
+    let endpoints = endpoints_for(has_fan, equipment, hot_water, switches, themes, thread, external, opentherm, radiant_duration, dhw_target, supply_target, ot_temperatures);
     Node { endpoints: Box::leak(endpoints.into_boxed_slice()) }
 }
 
@@ -855,6 +858,7 @@ fn endpoints_for(
     opentherm: bool,
     radiant_duration: bool,
     dhw_target: bool,
+    supply_target: bool,
     ot_temperatures: &[u16],
 ) -> Vec<Endpoint<'static>> {
     use extras::{BACKPLATE, BATTERY, EXTERNAL_TEMPERATURE, FAN, FAN_SCHEDULE, FAN_TIMER, TEMPERATURE_SOURCE};
@@ -885,7 +889,7 @@ fn endpoints_for(
         endpoints.push(Endpoint::new(id, devices!(DEV_TYPE_TEMPERATURE_SENSOR),
             clusters!(desc::DescHandler::CLUSTER, identify::CLUSTER, extras::BoilerTemperature::CLUSTER, Labels::CLUSTER)));
     }
-    for id in radiant_duration.then_some(extras::RADIANT_DURATION).into_iter().chain(dhw_target.then_some(extras::DHW_TARGET)) {
+    for id in radiant_duration.then_some(extras::RADIANT_DURATION).into_iter().chain(dhw_target.then_some(extras::DHW_TARGET)).chain(supply_target.then_some(extras::SUPPLY_TARGET)) {
         endpoints.push(Endpoint::new(id, devices!(DEV_TYPE_MODE_SELECT),
             clusters!(desc::DescHandler::CLUSTER, Screen::CLUSTER, Labels::CLUSTER)));
     }
@@ -1015,7 +1019,7 @@ fn data_model<'a, C: NetCtl + NetCtlStatus + ThreadDiag>(
     ];
     names.extend(switches.iter().map(|s| (s.endpoint, s.name)));
     names.extend(extras::OT_TEMPERATURES.iter().map(|(id, _, name)| (*id, *name)));
-    names.extend([(extras::RADIANT_DURATION, "True Radiant Max Duration"), (extras::DHW_TARGET, "DHW Target Temperature")]);
+    names.extend([(extras::RADIANT_DURATION, "True Radiant Max Duration"), (extras::DHW_TARGET, "DHW Target Temperature"), (extras::SUPPLY_TARGET, "Maximum Supply Temperature")]);
     (
         node,
         endpoints::EthSysHandlerBuilder::new()
@@ -1147,7 +1151,7 @@ fn data_model<'a, C: NetCtl + NetCtlStatus + ThreadDiag>(
             )
             .chain(
                 |e, c| {
-                    matches!(e, extras::SCREEN_TIMEOUT | extras::SCREEN_BRIGHTNESS | extras::THEME | extras::RADIANT_DURATION | extras::DHW_TARGET)
+                    matches!(e, extras::SCREEN_TIMEOUT | extras::SCREEN_BRIGHTNESS | extras::THEME | extras::RADIANT_DURATION | extras::DHW_TARGET | extras::SUPPLY_TARGET)
                         && c == Screen::CLUSTER.id
                 },
                 Async(mode_select::HandlerAdaptor(Screen {
@@ -1621,7 +1625,7 @@ mod tests {
         assert!(after.endpoints(false,false).contains(&62));
         assert!(shape.grows_into(&after,false,false));
         let node = node_for_network(shape.has_fan, shape.equipment, shape.hot_water, &shape.switches,
-            shape.themes,false,false,shape.opentherm,shape.radiant_duration,shape.dhw_target,&shape.ot_temperatures);
+            shape.themes,false,false,shape.opentherm,shape.radiant_duration,shape.dhw_target,shape.supply_target,&shape.ot_temperatures);
         assert!(node.endpoints.iter().find(|e| e.id == THERMOSTAT).unwrap().clusters.iter().any(|c| c.id == opentherm::CLUSTER.id));
     }
 

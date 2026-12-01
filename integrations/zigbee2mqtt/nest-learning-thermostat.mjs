@@ -132,6 +132,7 @@ const OUTPUTS = {
   screen_brightness: 42,
   true_radiant_max_duration: 49,
   hot_water_temperature: 50,
+  opentherm_max_supply_temperature_control: 55,
 };
 const INPUTS = { time_to_target: 5, filter_runtime: 6 };
 const HOT_WATER_BOOST = 44;
@@ -297,6 +298,10 @@ const OT_FIELDS = [
   ['opentherm_dhw_primary_flow_temperature','Boiler Flow Temperature (DHW)','°C'],
   ['opentherm_idle_flow_temperature','Boiler Flow Temperature (Idle)','°C'],
   ['opentherm_combined_flow_temperature','Boiler Flow Temperature (CH + DHW)','°C'],
+  ['opentherm_max_supply_temperature','Pro Setup Maximum Supply Temperature','°C'],
+  ['opentherm_supply_write_ready','Supply Temperature Write Ready','bool'],
+  ['opentherm_supply_write_status','Supply Temperature Command Status','text'],
+  ['opentherm_supply_write_ready_reason','Supply Temperature Write Readiness','text'],
 ];
 const HOT_WATER_NAME = String(HOT_WATER); // the cluster's name in Zigbee2MQTT's messages
 const heatingWeeks = new WeakMap();
@@ -423,7 +428,7 @@ const nest = {
         if (!field) continue;
         try {
           const v = JSON.parse(value);
-          if (v === null || (field[2] === 'bool' ? typeof v === 'boolean' : field[2] === 'timestamp' ? typeof v === 'string' : typeof v === 'number' && Number.isFinite(v))) result[field[0]] = v;
+          if (v === null || (field[2] === 'bool' ? typeof v === 'boolean' : ['timestamp','text'].includes(field[2]) ? typeof v === 'string' : typeof v === 'number' && Number.isFinite(v))) result[field[0]] = v;
         } catch { /* Unknown or malformed attributes are ignored. */ }
       }
       return result;
@@ -720,14 +725,16 @@ const set = {
   outputs: {
     key: Object.keys(OUTPUTS),
     convertSet: async (entity, key, value, meta) => {
-      if (key === "true_radiant_max_duration" || key === "hot_water_temperature") {
-        const [min, max] = key === "true_radiant_max_duration" ? [0,5] : [40,65];
+      if (["true_radiant_max_duration", "hot_water_temperature", "opentherm_max_supply_temperature_control"].includes(key)) {
+        const [min, max] = key === "true_radiant_max_duration" ? [0,5] : key === "hot_water_temperature" ? [40,65] : [1,100];
         if (typeof value === "boolean" || value === null || (typeof value === "string" && !value.trim()) ||
             !Number.isInteger(Number(value)) || Number(value) < min || Number(value) > max) {
           throw new Error(`Invalid ${key}: expected a whole number from ${min} to ${max}`);
         }
       }
       await meta.device.getEndpoint(OUTPUTS[key]).write("genAnalogOutput", { presentValue: Number(value) });
+      // Native dispatch is asynchronous. Only the subsequent confirmed report updates state.
+      if (key === "opentherm_max_supply_temperature_control") return;
       return { state: { [key]: Number(value) } };
     },
     convertGet: async (entity, key, meta) => {
@@ -1240,13 +1247,16 @@ const definition = {
     for (const [key,label,unit,min,max] of [
       ['true_radiant_max_duration','True Radiant Max Duration','h',0,5],
       ['hot_water_temperature','DHW Target Temperature','°C',40,65],
+      ['opentherm_max_supply_temperature_control','Maximum Supply Temperature Control','°C',1,100],
     ]) {
       if (has(device, OUTPUTS[key])) result.push(e.numeric(key, ea.ALL).withLabel(label).withUnit(unit).withValueMin(min).withValueMax(max).withValueStep(1).withCategory('config'));
     }
     if (has(device, THERMOSTAT, OPENTHERM)) {
       for (const [key,label,unit] of OT_FIELDS) {
+        if (key.startsWith('opentherm_supply_write_') && !has(device, OUTPUTS.opentherm_max_supply_temperature_control)) continue;
         let sensor;
-        if (unit === 'bool') sensor = e.binary(key, ea.STATE, true, false);
+        if (unit === 'text') sensor = e.text(key, ea.STATE);
+        else if (unit === 'bool') sensor = e.binary(key, ea.STATE, true, false);
         else if (unit === 'timestamp') sensor = e.text(key, ea.STATE).withHomeAssistant({deviceClass:'timestamp', valueTemplate:`{{ value_json.${key} | default('None', true) }}`});
         else { sensor = e.numeric(key, ea.STATE); if (unit) sensor.withUnit(unit); }
         result.push(sensor.withLabel(label));

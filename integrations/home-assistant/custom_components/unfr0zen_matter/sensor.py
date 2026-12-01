@@ -13,7 +13,7 @@ class BoilerSensor(DiagnosticEntity, SensorEntity):
         if kind == "timestamp":
             self._attr_device_class = SensorDeviceClass.TIMESTAMP
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
-        elif kind == "code":
+        elif kind in ("code", "text"):
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
         else:
             self._attr_state_class = SensorStateClass.MEASUREMENT

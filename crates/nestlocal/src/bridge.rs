@@ -310,6 +310,25 @@ impl Bridge {
         self.opentherm_platform && crate::opentherm::enabled(dev)
     }
 
+    /// Stable endpoint capability; actual readiness is checked for each write.
+    pub(crate) fn supply_limits(&self, dev: &Fields) -> Option<(u32,u32)> {
+        if !self.opentherm_enabled(dev) { return None; }
+        self.supply_control.get().map(|c| c.limits())
+    }
+
+    /// One producer for all authenticated integration commands. Never merge
+    /// this value into a device bucket or publish optimistic readback.
+    pub(crate) fn submit_supply(&self, arg: &str) -> Result<(), String> {
+        let control = self.supply_control.get().ok_or("OpenTherm supply control not enabled")?;
+        if !self.live.as_ref().is_some_and(|l| l.alive()) { return Err("thermostat is offline".into()); }
+        let dev = self.store.get(&format!("device.{}", self.serial)).ok_or("no device bucket")?;
+        if !self.opentherm_enabled(&dev.value) { return Err("not OpenTherm".into()); }
+        let result = control.submit(arg, &self.opentherm);
+        self.publish_state();
+        self.opentherm.notify();
+        result
+    }
+
     /// Read the OpenTherm log without changing nlclient or its settings.
     pub fn watch_opentherm(self: &Arc<Self>, settings: std::path::PathBuf) {
         if !self.opentherm_platform { return; }
@@ -332,6 +351,7 @@ impl Bridge {
                     if last != Some(current) {
                         last = Some(current);
                         b.publish_state();
+                        b.opentherm.notify();
                     }
                     drop(b);
                     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -503,19 +523,9 @@ impl Bridge {
                 None => logf!("mqtt: theme {name:?}: themes are not installed (-themes)"),
             }
         } else if topic == format!("{}/set/{}", self.base, crate::opentherm_supply::CONTROL) {
-            let result = (|| {
-                let control = self.supply_control.get().ok_or("OpenTherm supply control not enabled")?;
-                if !self.live.as_ref().is_some_and(|l| l.alive()) { return Err("thermostat is offline".to_string()); }
-                let dev = self.store.get(&format!("device.{}", self.serial)).ok_or("no device bucket")?;
-                if !self.opentherm_enabled(&dev.value) { return Err("not OpenTherm".to_string()); }
-                // This changes the maximum supply-temperature setting, not heat demand.
-                // Pro Setup permits changing the same setting while the boiler is firing,
-                // so burner state must not reject an otherwise valid managed transaction.
-                let arg = std::str::from_utf8(payload).map_err(|_| "invalid command encoding")?;
-                control.submit(arg, &self.opentherm)
-            })();
+            let result = std::str::from_utf8(payload).map_err(|_| "invalid command encoding".to_owned())
+                .and_then(|arg| self.submit_supply(arg));
             if let Err(e) = result { logf!("mqtt: OpenTherm supply control: {e}"); }
-            self.publish_state();
         } else if topic.starts_with(&format!("{}/set/", self.base)) {
             self.command(topic, payload);
         }

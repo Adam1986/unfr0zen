@@ -199,7 +199,7 @@ impl Watch {
         self.listeners.lock().unwrap().insert(transport, Box::new(f));
     }
 
-    fn notify(&self) {
+    pub(crate) fn notify(&self) {
         for f in self.listeners.lock().unwrap().values() { f(); }
     }
 

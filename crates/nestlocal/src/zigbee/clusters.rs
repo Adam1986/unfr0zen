@@ -108,8 +108,9 @@ const OT_KEYS: &[&str] = &[
     "opentherm_ch_active", "opentherm_dhw_active", "opentherm_source_on", "opentherm_fault",
     "opentherm_oem_fault_code", "opentherm_diagnostic_code", "opentherm_diagnostics_timestamp", "opentherm_control_timestamp",
     "opentherm_ch_flow_temperature", "opentherm_dhw_primary_flow_temperature", "opentherm_idle_flow_temperature", "opentherm_combined_flow_temperature",
+    "opentherm_max_supply_temperature", "opentherm_supply_write_ready", "opentherm_supply_write_status", "opentherm_supply_write_ready_reason",
 ];
-const OT_ATTRIBUTES: &[u16] = &[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17];
+const OT_ATTRIBUTES: &[u16] = &[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21];
 const HOT_WATER_ATTRIBUTES: &[u16] = &[0x0000, 0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006];
 const OUTDOOR_TEMPERATURE: u16 = 0x0000;
 const OUTDOOR_HUMIDITY: u16 = 0x0001;
@@ -157,6 +158,7 @@ const HOT_WATER_BOOST_ENDPOINT: u8 = 44;
 const HOLD_DURATION_ENDPOINT: u8 = 47;
 const RADIANT_DURATION_ENDPOINT: u8 = 49;
 const DHW_TARGET_ENDPOINT: u8 = 50;
+const SUPPLY_TARGET_ENDPOINT: u8 = 55;
 const STAGE_ENDPOINTS: u8 = 30;
 
 /// The switches, by endpoint: their bucket field and description.
@@ -376,6 +378,9 @@ impl Nest {
         }
         if bridge.opentherm_enabled(&v.dev) && crate::opentherm::dhw_temperature_supported(&v.dev) {
             endpoints.push(Endpoint { id: DHW_TARGET_ENDPOINT, device: LEVEL_CONTROLLABLE_OUTPUT, clusters: vec![ANALOG_OUTPUT] });
+        }
+        if bridge.supply_limits(&v.dev).is_some() {
+            endpoints.push(Endpoint { id: SUPPLY_TARGET_ENDPOINT, device: LEVEL_CONTROLLABLE_OUTPUT, clusters: vec![ANALOG_OUTPUT] });
         }
         for &(id, key, _) in SWITCHES {
             let present = match key {
@@ -808,6 +813,11 @@ impl Nest {
         let (description, units, min, max, value) = match endpoint {
             RADIANT_DURATION_ENDPOINT => ("True Radiant Max Duration", HOURS, 0.0, 5.0, bridge::true_radiant_duration(&dev)? as f64),
             DHW_TARGET_ENDPOINT => ("DHW Target Temperature", 62, 40.0, 65.0, number(dev.get("hot_water_temperature"))?),
+            SUPPLY_TARGET_ENDPOINT => {
+                let (min,max) = self.bridge.supply_limits(&dev)?;
+                let value = self.view().state.get("opentherm_max_supply_temperature").and_then(Json::as_f64)?;
+                ("Maximum Supply Temperature", 62, min as f32, max as f32, value)
+            },
             HOLD_DURATION_ENDPOINT => {
                 ("Hold duration", MINUTES, 1.0, 1440.0, f64::from(self.bridge.schedule_status().hold_minutes))
             }
@@ -849,7 +859,7 @@ impl Nest {
             0x0041 => Value::F32(max),
             0x0045 => Value::F32(min),
             0x0051 => Value::Bool(false), // in service
-            0x006A if matches!(endpoint, HOLD_DURATION_ENDPOINT | HOT_WATER_BOOST_ENDPOINT | RADIANT_DURATION_ENDPOINT | DHW_TARGET_ENDPOINT) => Value::F32(1.0),
+            0x006A if matches!(endpoint, HOLD_DURATION_ENDPOINT | HOT_WATER_BOOST_ENDPOINT | RADIANT_DURATION_ENDPOINT | DHW_TARGET_ENDPOINT | SUPPLY_TARGET_ENDPOINT) => Value::F32(1.0),
             0x0055 => Value::F32(value as f32),
             0x006F => Value::Bitmap8(0), // status flags: all well
             0x0075 => Value::Enum16(units),
@@ -858,6 +868,13 @@ impl Nest {
     }
 
     fn write_analog_output(&self, endpoint: u8, attribute: u16, value: Value) -> u8 {
+        if endpoint == SUPPLY_TARGET_ENDPOINT {
+            return match (attribute, value) {
+                (0x0055, Value::F32(v)) if v.is_finite() && v.fract() == 0.0 =>
+                    self.apply(crate::opentherm_supply::CONTROL, &v.to_string()),
+                _ => status::INVALID_VALUE,
+            };
+        }
         match (attribute, value) {
             (0x0055, Value::F32(v)) if endpoint == RADIANT_DURATION_ENDPOINT || endpoint == DHW_TARGET_ENDPOINT => {
                 let name = if endpoint == RADIANT_DURATION_ENDPOINT { "true_radiant_max_duration" } else { "hot_water_temperature" };
@@ -1069,7 +1086,7 @@ impl Clusters for Nest {
             THERMOSTAT => THERMOSTAT_ATTRIBUTES,
             FAN | DISPLAY => &[0x0000, 0x0001],
             TEMPERATURE | HUMIDITY => MEASUREMENT_ATTRIBUTES,
-            ANALOG_OUTPUT if matches!(endpoint, HOLD_DURATION_ENDPOINT | HOT_WATER_BOOST_ENDPOINT | RADIANT_DURATION_ENDPOINT | DHW_TARGET_ENDPOINT) => {
+            ANALOG_OUTPUT if matches!(endpoint, HOLD_DURATION_ENDPOINT | HOT_WATER_BOOST_ENDPOINT | RADIANT_DURATION_ENDPOINT | DHW_TARGET_ENDPOINT | SUPPLY_TARGET_ENDPOINT) => {
                 HOLD_DURATION_ATTRIBUTES
             }
             ANALOG_OUTPUT => ANALOG_OUTPUT_ATTRIBUTES,
