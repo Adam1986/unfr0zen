@@ -9,18 +9,20 @@ import runpy
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile, ZIP_DEFLATED
 
-TESTED_DAEMON = "2670c846a458b8ef20c9d19950704dc595e839c27593abf0d0ba11d9b8d6cbc5"
 RECIPE = "nlclient-6.4-8.recipe"
 REQUIRED = {
     "nestlocal-armv7", "nestlocal-armv7.sha256", "source-commit.txt",
     "deploy.ps1", "rollback.ps1", "remote-deploy.sh", "native-journal.ps1",
     "apply-recipe.ps1", "README.md", "LICENSE", "nest-learning-thermostat.mjs",
+    "deploy.sh", "rollback.sh", "deploy_linux.py",
 }
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
-def package(artifact, private_journal, output, source_commit):
+def package(artifact, private_journal, output, source_commit, reviewed_daemon):
+    if not re.fullmatch(r"[0-9a-f]{64}", reviewed_daemon):
+        raise ValueError("expected exact reviewed daemon checksum")
     if not re.fullmatch(r"[0-9a-f]{40}", source_commit):
         raise ValueError("expected exact reviewed source commit")
     if output.exists() or output.with_name(output.name + ".sha256").exists():
@@ -36,8 +38,8 @@ def package(artifact, private_journal, output, source_commit):
         if src.read("source-commit.txt").decode().strip() != source_commit:
             raise ValueError("source commit mismatch")
         declared = src.read("nestlocal-armv7.sha256").decode().split()
-        if declared != [TESTED_DAEMON, "nestlocal-armv7"] or sha(src.read("nestlocal-armv7")) != TESTED_DAEMON:
-            raise ValueError("daemon differs from hardware-tested binary")
+        if declared != [reviewed_daemon, "nestlocal-armv7"] or sha(src.read("nestlocal-armv7")) != reviewed_daemon:
+            raise ValueError("daemon differs from reviewed binary")
         # Only the explicitly listed runtime and user files go into the
         # public ZIP. Never include private images, journals or dev tools.
         companions = []
@@ -69,5 +71,6 @@ if __name__ == "__main__":
     p.add_argument("private_journal", type=Path)
     p.add_argument("output", type=Path)
     p.add_argument("--source-commit", required=True)
+    p.add_argument("--daemon-sha256", required=True)
     a = p.parse_args()
-    package(a.ci_artifact, a.private_journal, a.output, a.source_commit)
+    package(a.ci_artifact, a.private_journal, a.output, a.source_commit, a.daemon_sha256)

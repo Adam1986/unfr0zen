@@ -244,3 +244,19 @@ test("True Radiant duration and DHW target have bounded whole-number writes", as
     }
   }
 });
+
+test("maximum supply commands use endpoint 55 without optimistic state", async () => {
+  const key="opentherm_max_supply_temperature_control";
+  const entity=endpoint(1);
+  const meta={device:{getEndpoint:(id)=>{assert.equal(id,55);return entity;}}};
+  assert.equal(await writer(key).convertSet(null,key,55,meta),undefined);
+  assert.deepEqual(entity.writes.at(-1),["genAnalogOutput",{presentValue:55}]);
+  for(const bad of [0,101,55.5,null,true,"",NaN,Infinity]){
+    const before=entity.writes.length;
+    await assert.rejects(writer(key).convertSet(null,key,bad,meta));
+    assert.equal(entity.writes.length,before);
+  }
+  const diagnostics=definition.fromZigbee.find(c=>c?.cluster===String(0xfc02));
+  assert.deepEqual(diagnostics.convert(null,{data:{18:"55",19:"true",20:'"confirmed"',21:'"ready"'}}),
+    {opentherm_max_supply_temperature:55,opentherm_supply_write_ready:true,opentherm_supply_write_status:"confirmed",opentherm_supply_write_ready_reason:"ready"});
+});

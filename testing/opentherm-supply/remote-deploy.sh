@@ -497,7 +497,7 @@ install)
         sync
     else
         verify_backup || die "existing backup invalid"
-        [ "$vb_j" = "$original_journal" ] && [ "$vb_test" = "$expected" ] || die "backup is for a different pilot; do not overwrite"
+        [ "$vb_j" = "$original_journal" ] || die "original journal differs from recorded backup; do not overwrite"
     fi
     verify_backup || die "backup validation failed"
     ;;
@@ -518,6 +518,16 @@ install)
     if [ "$baseline" = "$public_r5" ]; then verify_public_backup || die "public backup changed"; fi
     record_restore || die "could not record previous verified daemon"
     verify_backup && [ "$vb_restore" = "$baseline" ] || die "rollback target verification failed"
+    # Only on this exact restored native/daemon baseline, with the original
+    # backup and previous rollback target verified, may a new test daemon
+    # identity be recorded. Never overwrite original recovery files.
+    if [ "$vb_test" != "$expected" ]; then
+        test_tmp=$(mktemp "$backup/test.XXXXXX")
+        printf '%s\n' "$expected" > "$test_tmp"
+        mv -f "$test_tmp" "$backup/test.sha256"
+        sync
+        verify_backup && [ "$vb_test" = "$expected" ] || die "updated test identity not verified"
+    fi
     archive_legacy_opt || die "could not safely archive existing opt-in"
     absent "$opt" || die "opt-in unexpectedly present"
     mutating=1

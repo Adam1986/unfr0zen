@@ -1,15 +1,15 @@
 # Maximum supply temperature — experimental public testing
 
-**Independent test build for third-generation Nest Learning Thermostats running official Unfr0zen v0.6.1. Windows PowerShell installation only.** This is not official Unfr0zen, a USB installer or an OTA update. It modifies the native `nlclient` executable as well as the local daemon. Keep a verified NAND backup of this thermostat and a way to operate heating independently. Do not use this on a thermostat you cannot physically access.
+**Independent test build for third-generation Nest Learning Thermostats running official Unfr0zen v0.6.1. Windows PowerShell or Linux installation.** This is not official Unfr0zen, a USB installer or an OTA update. It modifies the native `nlclient` executable as well as the local daemon. Keep a verified NAND backup of this thermostat and a way to operate heating independently. Do not use this on a thermostat you cannot physically access.
 
 ## What is included
 
 The standard OpenTherm and equipment-aware True Radiant/Early-On features, plus:
-- Pro Setup maximum supply temperature readback and an MQTT/Home Assistant number control.
+- Pro Setup maximum supply temperature readback and guarded MQTT, Zigbee2MQTT and Matter controls.
 - Readiness and command status diagnostics. The control uses the existing Nest native setter and the original Pro Setup 1–100°C setting range (not a recommended boiler operating range). It never changes the setting during installation.
 - Guarded writes require valid OpenTherm state, a valid readback, the native worker and a matching transaction acknowledgement. No optimistic readback or automatic retries of dispatched writes. A native setter acknowledgement is not a separate Heat Link or boiler acknowledgement.
 
-MQTT is required for maximum supply **write control**. The underlying standard integration continues to support Zigbee2MQTT and Matter, but supply writes via those transports are not implemented. Cross-transport regression tests are not equivalent to real hardware validation.
+All three transports use the same guarded native command producer. MQTT and Zigbee2MQTT offer a numeric setting; Matter uses a standard Mode Select endpoint with whole-degree choices and a separate readback sensor. The optional Matter diagnostics companion exposes readiness and command status. No MQTT broker is required for Zigbee or Matter. New radio controls require physical testing; cross-transport regression tests do not establish hardware validation.
 
 ## Compatibility
 
@@ -19,8 +19,8 @@ MQTT is required for maximum supply **write control**. The underlying standard i
 | Nest firmware | 6.4-8, exact reviewed native variant |
 | Unfr0zen | Official v0.6.1 or standard OpenTherm public testing r5 |
 | Native configuration | Reviewed installed image with no optional menu sections and cloud blocking enabled |
-| Install host | Windows PowerShell 5.1 or 7, OpenSSH and tar |
-| Write integration | MQTT / Home Assistant |
+| Install host | Windows PowerShell 5.1/7 with OpenSSH and tar, or Linux with Python 3 and OpenSSH |
+| Write integration | MQTT (previous pilot tested), Zigbee2MQTT and Matter (experimental) |
 
 The native binary checksum is checked, not just the firmware version. Other native configurations (including optional menu sections) may have different hashes even on 6.4-8 and will be refused. Do not bypass the checks. Direct upgrade and rollback from the standard r5 daemon are implemented and tested in host regressions but not yet independently verified on hardware.
 
@@ -29,10 +29,16 @@ The native binary checksum is checked, not just the firmware version. Other nati
 1. If needed, install [official Unfr0zen v0.6.1](https://github.com/unfr0zen/unfr0zen/releases/tag/v0.6.1) following the [official guide](https://unfr0zen.com/install/). Make and verify a NAND backup of this exact unit using the [official backup procedure](https://unfr0zen.com/integrations/#backup).
 2. Keep working Wi-Fi and SSH available, and confirm physical control of the thermostat. Disable any supply-temperature automations.
 3. Extract the complete maximum supply testing ZIP into a new directory. Verify its published SHA-256 if supplied. The raw CI artifact is not a complete installer; the full package must contain `nlclient-6.4-8.recipe`.
-4. Open PowerShell in the extracted directory and run:
+4. Open a terminal in the extracted directory. Windows PowerShell:
 
 ```powershell
 .\deploy.ps1
+```
+
+Linux:
+
+```sh
+sh deploy.sh
 ```
 
 Confirm BACKUP, enter the Nest IP address, wake the display when prompted and authenticate. The script retrieves the current native image and official undo journal over read-only SSH, prepares the patch on your PC, verifies both directions, then asks for DEPLOY. Wake/authenticate again for the transfer. No custom Windows executable is needed. Two SSH connections are normal.
@@ -51,6 +57,8 @@ Use the rollback script **from this maximum supply package**:
 .\rollback.ps1
 ```
 
+On Linux, run `sh rollback.sh` instead.
+
 It restores the previous daemon (official v0.6.1 or public r5), the original native executable and its undo journal, removes the control opt-in and requests a normal reboot. After boot verify physical operation and integration connectivity. It does not undo a temperature setting you deliberately changed; restore that in Pro Setup if necessary.
 
 Do not run the standard daemon-only rollback or an upstream update while the native experiment is installed. After rolling back to r5 with this package, the standard public release rollback can return to official v0.6.1. Automatic updates remain disabled in the test daemon. An interrupted operation may retain a recovery lock and backup: do not delete them blindly. Multi-file replacement is not atomic against power loss; NAND recovery remains essential.
@@ -66,3 +74,7 @@ Physical pilot on 6.4-8: script-only patching using the original private journal
 Report issues at [GitHub Issues](https://github.com/Adam1986/unfr0zen/issues), including firmware, Unfr0zen version, integration, installer output and native SHA-256 if requested. Remove serial numbers, IP addresses, passwords and tokens before sharing. Do not post proprietary executable files. For native hash mismatches, report the hash and firmware first; further compatibility work needs separate review.
 
 Based on [Unfr0zen v0.6.1](https://github.com/unfr0zen/unfr0zen/releases/tag/v0.6.1). Fork source under GNU GPL v3; third-party firmware rights are separate. Experimental, no warranty.
+
+## Radio integration setup
+
+For Zigbee2MQTT install the bundled updated external converter, restart Zigbee2MQTT and re-interview the device if the new endpoint is not yet present. For Matter, allow the existing controller to refresh the node's endpoints; the maximum setting appears as a select, not a numeric slider. Update the optional Home Assistant Matter diagnostics companion for write readiness/status. Do not remove existing pairings simply to upgrade. Radio commands acknowledge submission, not physical completion; check confirmed readback. Neither transport has yet been tested on hardware for maximum supply control.

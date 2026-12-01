@@ -107,7 +107,7 @@ Failed swaps capture local startup diagnostics before recovery. If a recovery re
 Wait for the CI build and script tests to pass. Download the ARMv7 artifact for the reviewed source commit. Keep the original managed journal private. Run:
 
 ```sh
-python3 testing/opentherm-supply/package-public.py CI_ARTIFACT.zip PRIVATE_JOURNAL.gz unfr0zen-opentherm-supply-v0.6.1-windows.zip --source-commit REVIEWED_COMMIT
+python3 testing/opentherm-supply/package-public.py CI_ARTIFACT.zip PRIVATE_JOURNAL.gz unfr0zen-opentherm-supply-v0.6.1-windows.zip --source-commit REVIEWED_COMMIT --daemon-sha256 REVIEWED_SHA256
 ```
 
-This verifies the source commit and exact hardware-tested daemon checksum, creates the forward-only recipe locally, whitelists user-facing files and writes the ZIP and checksum. It does not upload anything. The original journal, native executable and developer-only scripts are excluded. Do not publish until the forward-only reconstruction has been validated on a real installation and the replacement payload's redistribution terms have been reviewed. The public recipe contains replacement bytes derived from the open-source native builder, relocated addresses and menu edits; removal of original undo bytes is not by itself legal clearance.
+This verifies the source commit and explicitly reviewed daemon checksum, creates the forward-only recipe locally, whitelists user-facing files and writes the ZIP and checksum. It does not upload anything. The original journal, native executable and developer-only scripts are excluded. Do not publish until the forward-only reconstruction has been validated on a real installation and the replacement payload's redistribution terms have been reviewed. The public recipe contains replacement bytes derived from the open-source native builder, relocated addresses and menu edits; removal of original undo bytes is not by itself legal clearance.
