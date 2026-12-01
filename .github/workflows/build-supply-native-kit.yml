@@ -1,0 +1,42 @@
+name: Build OpenTherm supply native preparation kit
+
+on:
+  push:
+    branches: [feature/opentherm-supply-v061]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang build-essential pkg-config
+          rustup update stable
+          rustup default stable
+      - name: Native managed handoff tests
+        run: sh platform/common/nlclient/tests/test-ot-handoff.sh
+      - name: Build verified native patch tool and screen objects
+        run: |
+          cargo test --locked -p unfr0zen-core --lib nlclient::tests
+          cargo build --locked -p unfr0zen-core --bin nlclient
+          mkdir -p kit/normal kit/managed
+          sh platform/common/nlclient/build.sh kit/normal
+          UNFR0ZEN_OT_SUPPLY_EXPERIMENT=4 sh platform/common/nlclient/build.sh kit/managed
+          cp target/debug/nlclient kit/nlclient-patch-tool
+          cp testing/opentherm-supply/README.md kit/README.md
+          git rev-parse HEAD > kit/source-commit.txt
+          (cd kit && sha256sum nlclient-patch-tool normal/custom-screen.o managed/managed-custom-screen.o > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: supply-native-preparation-linux
+          path: kit/
+          retention-days: 14

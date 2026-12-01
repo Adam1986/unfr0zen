@@ -605,6 +605,9 @@ struct wake_handler {
     void *vtable;
     int (*handle)(struct wake_handler *, void *);
     void *globals;
+#if UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 4
+    u32 token;
+#endif
 };
 static int light_display(struct wake_handler *handler, void *event) {
     (void)event;
@@ -612,33 +615,50 @@ static int light_display(struct wake_handler *handler, void *event) {
     native_delete(handler);
     return RESULT_LIGHT_DISPLAY;
 }
-static void queue_handler(void *globals, int (*handle)(struct wake_handler *, void *)) {
+enum {
+    QUEUE_ATTEMPTED = 0,
+    QUEUE_NO_CLIENT = 1,
+    QUEUE_NO_HANDLER = 2,
+    QUEUE_NO_EVENT = 3,
+};
+static int queue_handler(void *globals, int (*handle)(struct wake_handler *, void *), u32 token) {
     void *client = stock_client(globals);
     if (!client)
-        return;
+        return QUEUE_NO_CLIENT;
     struct wake_handler *handler = native_new(sizeof(*handler));
     if (!handler)
-        return;
+        return QUEUE_NO_HANDLER;
     void *event = native_new(EVENT_SIZE);
     if (!event) {
         native_delete(handler);
-        return;
+        return QUEUE_NO_EVENT;
     }
     /* Its vtable is its own handle field: slot 0 is the handler. */
     handler->vtable = &handler->handle;
     handler->handle = handle;
     handler->globals = globals;
+#if UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 4
+    handler->token = token;
+#else
+    (void)token;
+#endif
     native_activity_ctor(event);
     native_activity_init(event, EVENT_ACTIVITY, 0);
     /* nlClient inherits nlEventQueue. Its main thread dispatches the handler
-     * and applies the returned UI result before releasing the event. */
+     * and applies the returned UI result before releasing the event.
+     *
+     * Do not interpret Enqueue's return value: the imported C++ ABI symbol
+     * does not encode its return type, and no verified success convention is
+     * available here. A correlated callback-entry record proves entry;
+     * only a matching native ACK can confirm the setter/readback. */
 #ifdef CUSTOM_LEGACY_ABI
-    native_enqueue((u8 *)client + 4, event, handler);
+    (void)native_enqueue((u8 *)client + 4, event, handler);
 #else
-    native_enqueue(client, event, handler);
+    (void)native_enqueue(client, event, handler);
 #endif
+    return QUEUE_ATTEMPTED;
 }
-static void wake_display(void *globals) { queue_handler(globals, light_display); }
+static void wake_display(void *globals) { (void)queue_handler(globals, light_display, 0); }
 /* Seconds a wake request (display.request, its expiry as a u32) stays
  * current. */
 #define WAKE_EXPIRY 10
@@ -732,9 +752,52 @@ u32 custom_swap(void *display, void *surface) {
  * (the owner grabs them), so it would let the display go dark. A thread of
  * nlclient's own lights it every KEEPER_PERIOD as a command from Home
  * Assistant does (wake_display), and never sends nlclient input. */
+#if defined(UNFR0ZEN_OT_SUPPLY_EXPERIMENT) && UNFR0ZEN_OT_SUPPLY_EXPERIMENT
+#if UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 1
+#define OT_EVENT_HANDLER ot_dry_event
+#define OT_POLL ot_poll_dry
+#elif UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 3 || UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 4
+#if UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 3
+#define OT_EVENT_HANDLER ot_auto_event
+#define OT_POLL ot_poll_auto
+#else
+#define OT_EVENT_HANDLER ot_managed_event
+#define OT_POLL ot_poll_managed
+#endif
+/* A live worker heartbeat, not a native command acknowledgement. The
+ * record is atomically replaced in tmpfs; never interpret keeper.pid
+ * alone as proof that the thread was created successfully. */
+static void ot_worker_ready(void) {
+    u32 record[4] = {0x31525457u, (u32)native_getpid(), native_time(0), UNFR0ZEN_OT_SUPPLY_EXPERIMENT};
+    void *file = native_fopen(RUN "ot-supply.ready.tmp", "wb");
+    if (!file) return;
+    unsigned int n = native_fwrite(record, 1, sizeof(record), file);
+    if (native_fclose(file) == 0 && n == sizeof(record))
+        rename_setting(RUN "ot-supply.ready.tmp", RUN "ot-supply.ready");
+}
+#else
+#define OT_EVENT_HANDLER ot_write_event
+#define OT_POLL ot_poll_write
+#endif
+static void OT_POLL(void *globals);
+#endif
 static void *keeper(void *globals) {
     for (;;) {
         native_usleep(KEEPER_PERIOD * 1000000);
+#if defined(UNFR0ZEN_OT_SUPPLY_EXPERIMENT) && UNFR0ZEN_OT_SUPPLY_EXPERIMENT
+#if UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 3 || UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 4
+        /* Factory startup can precede full client/queue initialisation.
+         * Wait until the existing accessor confirms ownership and the
+         * native screen guard is clear. No native heating state is read
+         * here, nor is a setter linked into mode 3. */
+        if (!attempt_pending() && stock_client(globals)) {
+            ot_worker_ready();
+            OT_POLL(globals);
+        }
+#else
+        OT_POLL(globals);
+#endif
+#endif
         if (screen_owned())
             wake_display(globals);
     }
@@ -756,7 +819,12 @@ static void keeper_start(void *globals) {
     if (HANDOVER != HANDOVER_SWAP || read_pid(KEEPER) != pid)
         return;
     unsigned int thread;
+#if defined(UNFR0ZEN_OT_SUPPLY_EXPERIMENT) && (UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 3 || UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 4)
+    if (native_pthread_create(&thread, 0, keeper, globals))
+        rename_setting(KEEPER, RUN "keeper.failed");
+#else
     native_pthread_create(&thread, 0, keeper, globals);
+#endif
 }
 /* The gen 1's and gen 2's flip (HANDOVER_FLIP). nlclient draws straight into its mapping
  * of fb0's two pages, so while the display is owned that mapping is
@@ -889,7 +957,166 @@ static int after_commit(void *bucket, int result) {
     downlink_activity(bucket);
     return result;
 }
-int custom_device_commit(void *bucket) { return after_commit(bucket, native_device_commit(bucket)); }
+#if defined(UNFR0ZEN_OT_SUPPLY_EXPERIMENT) && UNFR0ZEN_OT_SUPPLY_EXPERIMENT
+#include "ot_supply_handoff.h"
+extern uint32_t native_ot_heat_get(void *);
+extern uint32_t native_ot_supply_get(void *);
+extern void native_ot_supply_set(void *, uint32_t);
+/* Existing keeper/main-thread queue, proven by the V4 native dry-run.
+ * Claim both files before touching native state. Never retry a taken request.
+ * The managed-control object is accepted by the builder only for the
+ * exact reviewed stock ELF. The MQTT producer is separately opt-in. */
+/* Separate files from the manual V4/V5/V6 trials. No managed producer
+ * is enabled yet. The producer must serialize transactions and never
+ * replace a claimed record or automatically retry an uncertain write. */
+#if UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 4
+#define OT_COMMAND RUN "ot-managed."
+#else
+#define OT_COMMAND RUN "ot-supply."
+#endif
+static int ot_read_record(const char *path, void *record, unsigned int size) {
+    void *file = native_fopen(path, "rb");
+    if (!file) return 0;
+    unsigned char extra;
+    unsigned int n = native_fread(record, 1, size, file);
+    unsigned int tail = native_fread(&extra, 1, 1, file);
+    return native_fclose(file) == 0 && n == size && tail == 0;
+}
+#if UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 4
+static int ot_write_stage(u32 pid, u32 token, u32 stage) {
+    u32 record[3] = {pid, token, stage};
+    void *file = native_fopen(OT_COMMAND "stage.tmp", "wb");
+    if (!file) return 0;
+    unsigned int n = native_fwrite(record, 1, sizeof(record), file);
+    if (native_fclose(file) != 0 || n != sizeof(record)) return 0;
+    return rename_setting(OT_COMMAND "stage.tmp", OT_COMMAND "stage") == 0;
+}
+static int ot_write_ack(const struct ot_ack *ack) {
+    void *file = native_fopen(OT_COMMAND "ack.tmp", "wb");
+    if (!file) return 0;
+    unsigned int n = native_fwrite(ack, 1, sizeof(*ack), file);
+    if (native_fclose(file) != 0 || n != sizeof(*ack)) return 0;
+    return rename_setting(OT_COMMAND "ack.tmp", OT_COMMAND "ack") == 0;
+}
+/* Only use this when the setter is known not to have been invoked. The
+ * rejection ACK is transaction-correlated, but deliberately carries no
+ * temperature readback: it is evidence of pre-dispatch rejection only. */
+static int ot_write_pre_dispatch_rejection(const struct ot_request *request, const struct ot_arm *arm, u32 stage) {
+    u32 pid = (u32)native_getpid();
+    if (request->magic != OT_MANAGED_REQ_MAGIC || request->pid != pid || !request->token ||
+        arm->magic != OT_MANAGED_ARM_MAGIC || arm->pid != pid || arm->token != request->token)
+        return 0;
+    struct ot_ack ack = ot_pre_dispatch_rejection(pid, request->token);
+    (void)ot_write_stage(pid, request->token, stage);
+    if (!ot_write_ack(&ack)) {
+        (void)ot_write_stage(pid, request->token, stage + 100);
+        return 0;
+    }
+    return 1;
+}
+static void ot_reject_unqueued(unsigned int failure) {
+    struct ot_request request;
+    struct ot_arm arm;
+    if (!ot_read_record(OT_COMMAND "taken", &request, sizeof(request))) return;
+    if (rename_setting(OT_COMMAND "arm", OT_COMMAND "arm.taken") ||
+        !ot_read_record(OT_COMMAND "arm.taken", &arm, sizeof(arm))) return;
+    /* No queue call was made: the native setter definitely did not run. */
+    (void)ot_write_pre_dispatch_rejection(&request, &arm, 10 + failure);
+}
+#endif
+static void ot_supply_claimed(void *globals, u32 token) {
+    if (!globals) return;
+    struct ot_request request;
+    struct ot_arm arm;
+    if (!ot_read_record(OT_COMMAND "taken", &request, sizeof(request))) return;
+#if UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 4
+    /* A delayed callback must not consume a different transaction's arm. */
+    if (!token || request.token != token || request.pid != (u32)native_getpid() ||
+        request.magic != OT_MANAGED_REQ_MAGIC) return;
+#else
+    (void)token;
+#endif
+    if (rename_setting(OT_COMMAND "arm", OT_COMMAND "arm.taken") ||
+        !ot_read_record(OT_COMMAND "arm.taken", &arm, sizeof(arm))) return;
+#if UNFR0ZEN_OT_SUPPLY_EXPERIMENT != 4
+    write_numbers(OT_COMMAND "stage", (u32)native_getpid(), 2, 1);
+#endif
+#if UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 4
+    if (attempt_pending()) {
+        /* Both records are claimed and the setter is still untouched. */
+        (void)ot_write_pre_dispatch_rejection(&request, &arm, 20);
+        return;
+    }
+#else
+    if (attempt_pending()) return;
+#endif
+#if UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 4
+    (void)ot_write_stage((u32)native_getpid(), request.token, 3);
+#else
+    write_numbers(OT_COMMAND "stage", (u32)native_getpid(), 3, 1);
+#endif
+#if UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 1 || UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 3
+    struct ot_ack ack = ot_apply(&arm, &request, (uint32_t)native_getpid(), native_time(0), globals,
+                                  native_ot_heat_get, native_ot_supply_get, 0, 0);
+#else
+#if UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 4
+    struct ot_ack ack = ot_apply_managed(&arm, &request, (uint32_t)native_getpid(), native_time(0), globals,
+                                  native_ot_heat_get, native_ot_supply_get, native_ot_supply_set);
+#else
+    struct ot_ack ack = ot_apply_isolated_write(&arm, &request, (uint32_t)native_getpid(), native_time(0), globals,
+                                  native_ot_heat_get, native_ot_supply_get, native_ot_supply_set);
+#endif
+#endif
+#if UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 4
+    (void)ot_write_stage((u32)native_getpid(), request.token, 4);
+#else
+    write_numbers(OT_COMMAND "stage", (u32)native_getpid(), 4, 1);
+#endif
+    void *file = native_fopen(OT_COMMAND "ack.tmp", "wb");
+    if (!file) return;
+    unsigned int n = native_fwrite(&ack, 1, sizeof(ack), file);
+    if (native_fclose(file) == 0 && n == sizeof(ack))
+        rename_setting(OT_COMMAND "ack.tmp", OT_COMMAND "ack");
+}
+/* The keeper claims the file, never touches native state.
+ * queue_handler dispatches on nlclient's main thread. Mode 2 requires the
+ * distinct isolated-write authorisation; no MQTT producer exists. */
+static int OT_EVENT_HANDLER(struct wake_handler *handler, void *event) {
+    (void)event;
+    void *globals = handler->globals;
+    u32 token = 0;
+#if UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 4
+    token = handler->token;
+    /* Record entry before reading or claiming either transaction file. */
+    (void)ot_write_stage((u32)native_getpid(), token, 2);
+#endif
+    native_delete(handler);
+    ot_supply_claimed(globals, token);
+    return RESULT_HANDLED;
+}
+static void OT_POLL(void *globals) {
+    if (!globals || rename_setting(OT_COMMAND "request", OT_COMMAND "taken")) return;
+#if UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 4
+    struct ot_request submitted;
+    if (!ot_read_record(OT_COMMAND "taken", &submitted, sizeof(submitted)) ||
+        submitted.magic != OT_MANAGED_REQ_MAGIC || submitted.pid != (u32)native_getpid() ||
+        !submitted.token)
+        return;
+    (void)ot_write_stage((u32)native_getpid(), submitted.token, 1);
+    int queued = queue_handler(globals, OT_EVENT_HANDLER, submitted.token);
+    if (queued != QUEUE_ATTEMPTED) {
+        /* No callback was enqueued, so this command can be rejected safely. */
+        ot_reject_unqueued((unsigned int)queued);
+    }
+#else
+    write_numbers(OT_COMMAND "stage", (u32)native_getpid(), 1, 1);
+    (void)queue_handler(globals, OT_EVENT_HANDLER, 0);
+#endif
+}
+#endif
+int custom_device_commit(void *bucket) {
+    return after_commit(bucket, native_device_commit(bucket));
+}
 int custom_shared_commit(void *bucket) { return after_commit(bucket, native_shared_commit(bucket)); }
 int custom_schedule_commit(void *bucket) { return after_commit(bucket, native_schedule_commit(bucket)); }
 
@@ -1929,5 +2156,13 @@ void *custom_factory(void *globals, void *handler, const char *name) {
     PTR(PTR(screen, SCREEN_THIRD_THIS), SCREEN_THIRD_TITLE_SLOT) = title_thunk;
     title(screen);
     attempt_end();
+#if defined(UNFR0ZEN_OT_SUPPLY_EXPERIMENT) && (UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 3 || UNFR0ZEN_OT_SUPPLY_EXPERIMENT == 4)
+    /* This is the same main-thread globals pointer supplied to the normal
+     * keeper by a bucket commit or click. Start after successful factory
+     * construction; keeper_start already prevents duplicate registration.
+     * The original commit/click paths remain as fallbacks if the runtime
+     * directory does not yet exist. */
+    keeper_start(globals);
+#endif
     return screen;
 }

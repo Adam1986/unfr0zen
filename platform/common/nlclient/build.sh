@@ -11,12 +11,16 @@ set -eu
 }
 dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 mkdir -p "$1"
+ot_mode=${UNFR0ZEN_OT_SUPPLY_EXPERIMENT:-0}
+case "$ot_mode" in 0|1|2|3|4) ;; *) echo "invalid experimental OpenTherm mode" >&2; exit 2 ;; esac
 for variant in custom_screen custom_screen_legacy rcs_screen; do
+    experiment=0
     flags=
     case "$variant" in
         custom_screen)
             name=custom_screen
-            output=custom-screen.o
+            experiment=$ot_mode
+            if [ "$ot_mode" = 4 ]; then output=managed-custom-screen.o; else output=custom-screen.o; fi
             ;;
         custom_screen_legacy)
             name=custom_screen
@@ -28,7 +32,7 @@ for variant in custom_screen custom_screen_legacy rcs_screen; do
             output=j49-rcs-screen.o
             ;;
     esac
-    clang --target=arm-linux-gnueabihf -march=armv7-a -marm -mfpu=vfpv3-d16 -mfloat-abi=hard \
+    clang -DUNFR0ZEN_OT_SUPPLY_EXPERIMENT="$experiment" --target=arm-linux-gnueabihf -march=armv7-a -marm -mfpu=vfpv3-d16 -mfloat-abi=hard \
         -std=c11 -O2 -fPIE -ffreestanding -fno-builtin -fno-stack-protector -fno-jump-tables -fno-unwind-tables \
         -fno-asynchronous-unwind-tables -Wall -Wextra -Werror $flags -c "$dir/src/$name.c" -o "$1/$output"
 done
