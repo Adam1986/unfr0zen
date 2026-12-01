@@ -103,3 +103,15 @@ select_baseline
 record_restore
 [ "$vb_restore" = "$official" ] && match "$vb_restore_file" "$official"
 echo "Verified baseline detection and rollback-target tests passed"
+
+# Equivalent gzip encodings verify against the same raw journal.
+printf journal-content > "$tmp/raw"
+new_journal_raw=$(hash "$tmp/raw")
+gzip -c "$tmp/raw" > "$tmp/one.gz"
+gzip -n -c "$tmp/raw" > "$tmp/two.gz"
+managed_journal_matches "$tmp/one.gz"
+managed_journal_matches "$tmp/two.gz"
+printf x >> "$tmp/raw"
+gzip -c "$tmp/raw" > "$tmp/bad.gz"
+if managed_journal_matches "$tmp/bad.gz"; then exit 1; fi
+echo "Managed journal content validation passed"

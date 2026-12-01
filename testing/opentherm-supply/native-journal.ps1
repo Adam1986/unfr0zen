@@ -79,3 +79,53 @@ function Invoke-NativeJournal {
     if ((Get-NativeSha256 $result) -cne $resultHash) { throw 'Result native image hash mismatch' }
     return ,$result
 }
+
+# UFR1 stores only the generated replacement bytes and their offsets.
+# Recover every original byte locally from the exact verified stock image.
+function New-NativeJournalFromRecipe {
+    param([byte[]]$Stock,[byte[]]$Recipe)
+    if ($Recipe.Length -lt 80 -or $Recipe.Length -gt 1048576) { throw 'Invalid recipe size' }
+    $ms = New-Object IO.MemoryStream(,$Recipe)
+    $out = New-Object IO.MemoryStream
+    $reader = New-Object IO.BinaryReader($ms)
+    $writer = New-Object IO.BinaryWriter($out)
+    try {
+        if ([Text.Encoding]::ASCII.GetString($reader.ReadBytes(4)) -cne 'UFR1') { throw 'Invalid recipe magic' }
+        [long]$sl = $reader.ReadUInt32(); [long]$ol = $reader.ReadUInt32()
+        [byte[]]$sh = $reader.ReadBytes(32); [byte[]]$oh = $reader.ReadBytes(32)
+        if ($sl -ne $Stock.Length -or $sl -lt 1 -or $ol -lt $sl -or $ol -gt 33554432 -or
+            $sh.Length -ne 32 -or $oh.Length -ne 32 -or
+            (Get-NativeSha256 $Stock) -cne [BitConverter]::ToString($sh).Replace('-','').ToLowerInvariant()) {
+            throw 'Recipe stock identity or image length mismatch'
+        }
+        [long]$count = $reader.ReadUInt32()
+        if ($count -lt 1 -or $count -gt [Math]::Floor(($ms.Length-$ms.Position)/12)) { throw 'Invalid recipe count' }
+        $writer.Write([Text.Encoding]::ASCII.GetBytes('UFP1'))
+        $writer.Write([uint32]$sl); $writer.Write([uint32]$ol); $writer.Write($sh); $writer.Write($oh)
+        $writer.Write([uint32]$count)
+        [long]$end = 0
+        for ($i=0; $i -lt $count; $i++) {
+            [long]$o = $reader.ReadUInt32(); [long]$a = $reader.ReadUInt32(); [long]$b = $reader.ReadUInt32()
+            if ($o -lt $end -or $o+$a -gt $sl -or $o+$b -gt $ol -or $b -gt $ms.Length-$ms.Position -or
+                $out.Length+12+$a+$b -gt 1048576) { throw 'Invalid recipe edit bounds' }
+            if ($i -eq $count-1) {
+                if ($o -ne $sl -or $a -ne 0 -or $b -ne $ol-$sl) { throw 'Invalid recipe append' }
+            } elseif ($o -ge $sl -or $a -eq 0 -or $a -ne $b) { throw 'Invalid recipe in-place edit' }
+            $writer.Write([uint32]$o); $writer.Write([uint32]$a); $writer.Write([uint32]$b)
+            if ($a -gt 0) { $writer.Write($Stock,[int]$o,[int]$a) }
+            [byte[]]$after = $reader.ReadBytes([int]$b)
+            if ($after.Length -ne $b) { throw 'Truncated recipe' }
+            $writer.Write($after)
+            $end=$o+$a
+        }
+        if ($ms.Position -ne $ms.Length) { throw 'Trailing recipe bytes' }
+        $writer.Flush()
+        [byte[]]$raw=$out.ToArray()
+        $compressed=New-Object IO.MemoryStream
+        try {
+            $gz=New-Object IO.Compression.GZipStream($compressed,[IO.Compression.CompressionMode]::Compress,$true)
+            try { $gz.Write($raw,0,$raw.Length) } finally { $gz.Dispose() }
+            return [pscustomobject]@{Raw=$raw;Compressed=$compressed.ToArray()}
+        } finally { $compressed.Dispose() }
+    } finally { $reader.Dispose(); $writer.Dispose(); $ms.Dispose(); $out.Dispose() }
+}

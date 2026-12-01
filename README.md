@@ -1,44 +1,22 @@
-# Unfr0zen – OpenTherm & True Radiant public testing
+# Unfr0zen — OpenTherm maximum supply temperature testing
 
 > [!CAUTION]
-> **Experimental testing fork — not an official Unfr0zen release or a standalone installer.**
->
-> This fork is based on official Unfr0zen **v0.6.1** and provides a manually installed test daemon for existing third-generation Nest Learning Thermostats (Diamond3). Do not use the standard Unfr0zen USB installer from this fork, flash this package, or install it via OTA. Hardware validation and rollback testing are still outstanding. Have an alternative way to heat your home.
+> Experimental native patch for **third-generation Nest, official Unfr0zen v0.6.1, reviewed 6.4-8 native image**. Not an official release, USB installer or OTA update. Keep a verified NAND backup and independent heating access.
 
-## Installation
+This branch extends the standard [OpenTherm & True Radiant public test](https://github.com/Adam1986/unfr0zen/tree/main) with Pro Setup maximum supply temperature readback and guarded MQTT control in Home Assistant. The standard release on main is unchanged.
 
-**Read the [manual installation and rollback guide](testing/opentherm/README.md) before downloading or installing anything.**
+**Read the [installation, compatibility and rollback guide](testing/opentherm-supply/README.md) first.** The complete Windows package is being prepared; a bare CI build artifact is not an installable release.
 
-- Already running official Unfr0zen v0.6.1 on a Gen 3 Nest? Have a working Wi-Fi connection, SSH access and a **NAND backup of that thermostat** made with the official installer. Follow the manual guide. The deployment script requires backup confirmation before connecting.
-- Zigbee and Matter do not require MQTT. Wi-Fi and SSH are needed for this test package even when the chosen integration uses another radio. A Nest with failed Wi-Fi cannot use these SSH scripts. Keep Wi-Fi and SSH available for rollback.
-- Not yet running official Unfr0zen v0.6.1? Use the [official upstream release](https://github.com/unfr0zen/unfr0zen/releases/tag/v0.6.1) and [official installation guide](https://unfr0zen.com/install/) first.
-- [Download the experimental testing pre-release package](https://github.com/Adam1986/unfr0zen/releases).
+```powershell
+.\deploy.ps1
+```
 
-Install with `.\deploy.ps1` (Windows) or `sh deploy.sh` (Linux). Revert with `.\rollback.ps1` or `sh rollback.sh`. Both prompt for the Nest IP address and schedule a normal reboot after verification. Confirm normal thermostat and integration operation after boot. The test daemon disables automatic updates; rollback restores the official daemon and its normal update capability if supported.
+To revert, use the rollback script from the **same maximum supply package**:
 
-The ZIP includes the ARMv7 nestlocal daemon, SHA-256 checksum, source commit, Windows and Linux SSH deployment and rollback scripts, instructions, Zigbee2MQTT converter and experimental Home Assistant Matter companion. It contains no USB installer or OTA firmware bundle. The scripts replace only the daemon and verify the original backup; they do not apply native firmware patches.
+```powershell
+.\rollback.ps1
+```
 
-## What is being tested?
+The installer patches a local copy of the user's own native binary and reconstructs the original undo bytes locally. It accepts the exact reviewed native image only. It preserves the standard release backup, enables guarded control at first normal reboot and does not change the configured maximum. No separate enablement step or range prompts. MQTT is required for supply writes; Zigbee and Matter retain standard OpenTherm telemetry features.
 
-| Feature | MQTT | Zigbee2MQTT | Matter |
-| --- | --- | --- | --- |
-| Equipment-aware Early-On / True Radiant | Yes | Yes | Yes |
-| True Radiant maximum duration | Slider | Slider | Mode Select |
-| OpenTherm temperatures and supported DHW control | Yes | Yes | Yes |
-| Extended boiler diagnostics | Yes | Yes | Experimental HA companion |
-
-These are implemented features, not a claim of physical validation. OpenTherm monitoring does not require MQTT when using Zigbee or Matter. Measurements depend on boiler and firmware capabilities. OpenTherm decoding uses the native event declarations by field name rather than assuming a fixed field order; unknown native builds without a declaration remain unavailable. Experimental maximum supply temperature control is deliberately excluded.
-
-Read the [OpenTherm telemetry guide](testing/opentherm/README.md#how-opentherm-data-works) for how data is collected, what entities to expect, refresh timing, and practical monitoring examples.
-
-## Compatibility and feedback
-
-Previous feature testing used Nest firmware 6.4-8. Other Gen 3 firmware versions are welcome for compatibility testing; follow the [firmware reporting instructions](testing/opentherm/README.md#nest-firmware-compatibility-versions-other-than-64-8). The new v0.6.1 candidate still requires independent real-world testing of all three transports and rollback.
-
-Report test results and problems in [this fork's GitHub Issues](https://github.com/Adam1986/unfr0zen/issues). Do not report fork-specific issues to upstream.
-
-## Upstream and licensing
-
-This is an independent testing fork of [Unfr0zen](https://github.com/unfr0zen/unfr0zen), based on [v0.6.1](https://github.com/unfr0zen/unfr0zen/releases/tag/v0.6.1). See the [original upstream README](https://github.com/unfr0zen/unfr0zen/blob/v0.6.1/README.md) for general project information, credits and official installation documentation.
-
-Licensed under [GNU GPL v3.0](LICENSE). No warranty; experimental use is at your own risk.
+See [GitHub Issues](https://github.com/Adam1986/unfr0zen/issues) for feedback. For general project documentation and credits, see [upstream Unfr0zen](https://github.com/unfr0zen/unfr0zen). GPL v3 for the fork; third-party firmware rights are separate.

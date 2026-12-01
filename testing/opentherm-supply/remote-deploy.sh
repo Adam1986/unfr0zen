@@ -19,7 +19,7 @@ mutating=0
 verified=0
 stock_native=d382a5571fa8d8e83016c7ee3ec7104560ffc4d63f57b041654d16ddfc5db12e
 new_native=659aa48b5a4b1c2a2e0b40f2e4633301c1985282959fe91698ade254c0dc13a1
-new_journal=df64d5919a317ff8a4cdb602f5c2d5a0e559141db6320fac0d16f7a4319b101a
+new_journal_raw=a0ee6bcf9b1749f75ed7a10f7cb94e7479b1e14bf480dde9747c051ee9767271
 stock_elf=d28f3e8ec232c4ef122f72ceb1028ddf480a0ad8454677bfc9e818a13cbb7c52
 # Exact public r5 artifact 15461899855.
 public_r5=5d64c7e6b339cd6f623bb2c4e2292f371ebe87a03e0eeeeabb63b695b30f0926
@@ -36,6 +36,14 @@ journal_matches() {
     [ "$(printf '%s' "$header" | cut -c1-8)" = 55465031 ] &&
     [ "$(printf '%s' "$header" | cut -c25-88)" = "$stock_elf" ] &&
     [ "$(printf '%s' "$header" | cut -c89-152)" = "$2" ]
+}
+# Gzip encoding can differ by Windows/.NET version. Pin the exact expanded
+# UFP1 bytes, and separately check the compressed transport hash on install.
+managed_journal_matches() {
+    regular "$1" || return 1
+    [ "$(wc -c < "$1")" -le 1048576 ] || return 1
+    [ "$(gzip -dc "$1" 2>/dev/null | dd bs=1 count=46372 2>/dev/null | sha256sum | awk '{print $1}')" = "$new_journal_raw" ] || return 1
+    gzip -t "$1" 2>/dev/null
 }
 no_pending() {
     for entry in ot-managed.inflight ot-managed.arm ot-managed.request; do
@@ -381,7 +389,7 @@ if [ "$operation" = verify ] || [ "$operation" = enable ]; then
     fi
     verify_backup || die "verified pilot backup not found"
     match "$native" "$new_native" && match "$daemon" "$vb_test" &&
-        match "$journal" "$new_journal" || die "managed files do not match the recorded pilot"
+        managed_journal_matches "$journal" || die "managed files do not match the recorded pilot"
     if [ "$operation" = enable ]; then
         absent "$opt" || die "already enabled or unknown opt-in; do not overwrite"
     elif ! absent "$opt"; then
@@ -418,7 +426,7 @@ no_pending || die "unresolved supply command; preserve runtime evidence and revi
 case "$operation" in
 install)
     absent /var/run/unfr0zen-screen.attempt || die "screen startup guard present"
-    valid_hash "$expected" && valid_hash "$original_journal" || die "invalid transfer hashes"
+    valid_hash "$expected" && valid_hash "$original_journal" && valid_hash "$managed_journal" || die "invalid transfer hashes"
     match "$native" "$stock_native" &&
         match "$journal" "$original_journal" && journal_matches "$journal" "$stock_native" ||
         die "requires exact reviewed native baseline and matching journal"
@@ -442,7 +450,7 @@ rollback)
         echo "Already rolled back; no changes required"
         exit 0
     fi
-    match "$native" "$new_native" && match "$journal" "$new_journal" &&
+    match "$native" "$new_native" && managed_journal_matches "$journal" &&
         match "$daemon" "$vb_test" && { regular "$opt" || absent "$opt"; } ||
         die "not the recorded managed installation; use local recovery"
     ;;
@@ -465,7 +473,8 @@ install)
     mkdir "$stage/files"
     tar -xf "$stage/input.tar" -C "$stage/files"
     match "$stage/files/nlclient.candidate" "$new_native" &&
-        match "$stage/files/nlclient.undo.gz" "$new_journal" &&
+        match "$stage/files/nlclient.undo.gz" "$managed_journal" &&
+        managed_journal_matches "$stage/files/nlclient.undo.gz" &&
         journal_matches "$stage/files/nlclient.undo.gz" "$new_native" &&
         match "$stage/files/nestlocal-armv7" "$expected" || die "candidate checksum mismatch"
     rm "$stage/input.tar"
@@ -513,12 +522,12 @@ install)
     absent "$opt" || die "opt-in unexpectedly present"
     mutating=1
     replace_file "$stage/files/nlclient.candidate" "$native" "$new_native" 755 || die "native replacement failed"
-    replace_file "$stage/files/nlclient.undo.gz" "$journal" "$new_journal" 600 || die "journal replacement failed"
+    replace_file "$stage/files/nlclient.undo.gz" "$journal" "$managed_journal" 600 || die "journal replacement failed"
     replace_file "$stage/files/nestlocal-armv7" "$daemon" "$expected" 755 || die "daemon replacement failed"
     sync
     # Runtime readiness guards still gate all native writes.
     match "$native" "$new_native" && match "$daemon" "$expected" &&
-        match "$journal" "$new_journal" && absent "$opt" || die "installed file verification failed"
+        managed_journal_matches "$journal" && absent "$opt" || die "installed file verification failed"
     no_pending || die "unexpected pending command"
     create_opt_in || die "could not create write opt-in"
     sync

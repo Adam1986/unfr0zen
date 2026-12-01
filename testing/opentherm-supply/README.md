@@ -1,103 +1,68 @@
-# Maximum supply temperature — native preparation (v0.6.1)
+# Maximum supply temperature — experimental public testing
 
-**Developer-only preparation kit. Not a deployment package. No thermostat writes.**
+**Independent test build for third-generation Nest Learning Thermostats running official Unfr0zen v0.6.1. Windows PowerShell installation only.** This is not official Unfr0zen, a USB installer or an OTA update. It modifies the native `nlclient` executable as well as the local daemon. Keep a verified NAND backup of this thermostat and a way to operate heating independently. Do not use this on a thermostat you cannot physically access.
 
-The standard OpenTherm public test stays on main. This branch uses the existing
-native main-thread event queue and guarded managed setter previously tested on
-6.4-8. Initial support is restricted to the reviewed stock and installed native
-SHA-256 values. Other firmware or native variants must be reviewed separately.
+## What is included
 
-The patch tool uses a local copy of the installed executable and its official
-undo journal to recover the exact stock ELF, then checks that the normal v0.6.1
-screen object reproduces the current image byte-for-byte (including optional
-menu entries and internet-check URL). It links the managed screen object with
-the same options, validates native ABI landmarks, and verifies both forward
-and reverse journal operations. If the original image cannot be reproduced,
-it refuses to build a candidate. No proprietary executable is distributed.
+The standard OpenTherm and equipment-aware True Radiant/Early-On features, plus:
+- Pro Setup maximum supply temperature readback and an MQTT/Home Assistant number control.
+- Readiness and command status diagnostics. The control uses the existing Nest native setter and the original Pro Setup 1–100°C setting range (not a recommended boiler operating range). It never changes the setting during installation.
+- Guarded writes require valid OpenTherm state, a valid readback, the native worker and a matching transaction acknowledgement. No optimistic readback or automatic retries of dispatched writes. A native setter acknowledgement is not a separate Heat Link or boiler acknowledgement.
 
-Windows (from the extracted Windows CI artifact, PowerShell):
+MQTT is required for maximum supply **write control**. The underlying standard integration continues to support Zigbee2MQTT and Matter, but supply writes via those transports are not implemented. Cross-transport regression tests are not equivalent to real hardware validation.
+
+## Compatibility
+
+| Requirement | Initial supported configuration |
+| --- | --- |
+| Hardware | Gen 3 (Diamond3), ARMv7 |
+| Nest firmware | 6.4-8, exact reviewed native variant |
+| Unfr0zen | Official v0.6.1 or standard OpenTherm public testing r5 |
+| Native configuration | Reviewed installed image with no optional menu sections and cloud blocking enabled |
+| Install host | Windows PowerShell 5.1 or 7, OpenSSH and tar |
+| Write integration | MQTT / Home Assistant |
+
+The native binary checksum is checked, not just the firmware version. Other native configurations (including optional menu sections) may have different hashes even on 6.4-8 and will be refused. Do not bypass the checks. Direct upgrade and rollback from the standard r5 daemon are implemented and tested in host regressions but not yet independently verified on hardware.
+
+## Install
+
+1. If needed, install [official Unfr0zen v0.6.1](https://github.com/unfr0zen/unfr0zen/releases/tag/v0.6.1) following the [official guide](https://unfr0zen.com/install/). Make and verify a NAND backup of this exact unit using the [official backup procedure](https://unfr0zen.com/integrations/#backup).
+2. Keep working Wi-Fi and SSH available, and confirm physical control of the thermostat. Disable any supply-temperature automations.
+3. Extract the complete maximum supply testing ZIP into a new directory. Verify its published SHA-256 if supplied. The raw CI artifact is not a complete installer; the full package must contain `nlclient-6.4-8.recipe`.
+4. Open PowerShell in the extracted directory and run:
 
 ```powershell
-.\prepare.ps1
+.\deploy.ps1
 ```
 
-This prompts for the Nest IP address and streams the existing native executable
-and undo journal over one read-only SSH session. Keep the thermostat awake
-during the transfer. The script checks the package and creates a private
-local directory for the originals and candidate; no service is stopped and
-nothing is written on the thermostat. It prints the two input hashes and
-candidate manifest. If the tool refuses the image, do not attempt deployment.
+Confirm BACKUP, enter the Nest IP address, wake the display when prompted and authenticate. The script retrieves the current native image and official undo journal over read-only SSH, prepares the patch on your PC, verifies both directions, then asks for DEPLOY. Wake/authenticate again for the transfer. No custom Windows executable is needed. Two SSH connections are normal.
 
-Offline usage (Linux, from the kit directory):
+The installer automatically recognises a supported official or r5 installation. It preserves the official backup and records the prior daemon, replaces the verified native/daemon/journal together, enables control and schedules one normal reboot. A successful installation message confirms the files on disk, not completed boot. Check the physical thermostat and heating, then MQTT reconnection and Home Assistant. The maximum supply control becomes available once native readiness is established. No separate enablement script is required.
 
-```sh
-sha256sum -c SHA256SUMS
-./nlclient-patch-tool --prepare-supply /path/to/nlclient /path/to/nlclient.undo.gz normal/custom-screen.o managed/managed-custom-screen.o candidate
+## Test safely
+
+Start from the existing Pro Setup value, test a small change within your usual boiler operating range while physically present, confirm the Nest's Pro Setup readback, and restore the original value. The full setting range is not a recommendation to use extreme values. Leave automations disabled until behavior has been verified. The maximum setting is a limit used by the Nest, not a guarantee of instantaneous boiler flow temperature.
+
+## Rollback
+
+Use the rollback script **from this maximum supply package**:
+
+```powershell
+.\rollback.ps1
 ```
 
-Input copies must come from the same thermostat. Keep them private.
-The output directory must not already exist. The generated executable and
-matching journal are for local analysis only. Do not install them manually.
+It restores the previous daemon (official v0.6.1 or public r5), the original native executable and its undo journal, removes the control opt-in and requests a normal reboot. After boot verify physical operation and integration connectivity. It does not undo a temperature setting you deliberately changed; restore that in Pro Setup if necessary.
 
-The managed Rust producer and readback have been ported to the v0.6.1 bridge
-for MQTT, retaining schema-aware telemetry and the other integrations.
-Writes remain opt-in and require a fresh managed worker and matched native ACK.
-Remaining release gates: pass host regressions; test the patch tool
-against an actual 6.4-8 installation; implement durable two-executable
-transaction and rollback with journal preservation, the native setting range and reboot; validate cold boot, worker readiness, normal
-heating, sleep/wake, commanded temperature and rollback. Publish only after
-these gates pass. Native setter return is not a separate Heat Link ACK.
+Do not run the standard daemon-only rollback or an upstream update while the native experiment is installed. After rolling back to r5 with this package, the standard public release rollback can return to official v0.6.1. Automatic updates remain disabled in the test daemon. An interrupted operation may retain a recovery lock and backup: do not delete them blindly. Multi-file replacement is not atomic against power loss; NAND recovery remains essential.
 
-## Script-only native patch application
+## Native patch and privacy
 
-The first real-device offline preparation succeeded on the reviewed 6.4-8
-native image, with no optional menu sections and cloud blocking enabled.
-The generated journal is not yet bundled. The PowerShell reader applies the
-existing official journal in reverse and the managed journal forward, with
-strict SHA-256 checks, edit bounds, original-byte checks, and reverse
-verification. It does not need a custom Windows executable. The current
-helper is pinned to the observed candidate and journal hashes. It only
-produces local files, and is not a live deployment script. The developer
-patch builder remains available for generating and reviewing future variants.
+The forward recipe contains replacement edits and the generated native payload, not a full Nest binary or the original undo bytes. The installer recovers those original bytes from the user's own verified stock image, reconstructs the UFP1 undo journal locally, and checks its exact expanded SHA-256 plus forward/reverse native checksums. Gzip encoding may vary; the expanded content and resulting executable must match the reviewed image. Local copies of firmware and undo journals are private; never post them or NAND images publicly. The forward recipe is generated by the developer-only tool from an already reviewed journal, not from an arbitrary user's data. See [developer notes](DEVELOPMENT.md).
 
-Do not upload complete native binaries or backup images. The generated
-managed journal contains byte edits and the added native payload, rather
-than a complete executable; review it before packaging.
+## Validation and feedback
 
-## Physical pilot (Windows only, not a public release)
+Physical pilot on 6.4-8: script-only patching using the original private journal, single-stage deployment, normal reboot, MQTT control and rollback to official v0.6.1 were exercised successfully. The forward-only recipe packaging is a subsequent change and requires its own live validation. Direct upgrade from r5 and rollback to r5 have host-test coverage but have not been tested on the thermostat. No claim of broader compatibility, safety certification or production readiness.
 
-After the script-only verification, use the separately built ARMv7 pilot artifact.
-Official v0.6.1 and the exact public OpenTherm r5 daemon are supported directly, provided its original official backup is intact. Disable
-supply-temperature automations and ensure the thermostat and normal heating
-are locally accessible. The installer uses the native Pro Setup setting range
-of 1–100°C without prompting; this is not a recommended boiler operating range.
-Run deploy.ps1 and follow the prompts. The installer retrieves the installed native
-image and official journal over read-only SSH, checks both, locally applies the
-bundled managed patch, and verifies the output and reverse patch automatically.
-No prior preparation or candidate directory is required. It accepts the exact
-reviewed installed native image; the original journal must reconstruct the exact
-stock image and roundtrip to the installed binary. Two SSH connections are used:
-read-only preparation, then deployment after explicit confirmation. It does
-not distribute a native executable. The daemon and locally generated candidate
-are transferred together. It backs up the official daemon, native executable and
-journal on scratch before replacing files, uses verified same-filesystem renames,
-and reboots after verification. Rollback.ps1 restores all three previous files (official or public r5)
-and removes the opt-in, then reboots. It does NOT restore a maximum supply
-setting that was deliberately changed during testing. Review and restore the
-setting via physical Pro Setup if necessary. Do not run the standard daemon-only
-rollback script while this native experiment is installed. A failed/interrupted
-operation may leave a recovery lock and backup: do not delete it blindly.
-Power-loss atomicity across multiple files is not guaranteed; keep NAND recovery
-available. Do not publish publicly until end-to-end physical testing passes.
+Report issues at [GitHub Issues](https://github.com/Adam1986/unfr0zen/issues), including firmware, Unfr0zen version, integration, installer output and native SHA-256 if requested. Remove serial numbers, IP addresses, passwords and tokens before sharing. Do not post proprietary executable files. For native hash mismatches, report the hash and firmware first; further compatibility work needs separate review.
 
-The installer verifies all three installed files, creates the 1–100°C opt-in and requests one normal reboot. Runtime readiness guards prevent native writes without valid state and a fresh worker heartbeat. No temperature command is sent. After boot, confirm physical operation; `verify.ps1` is optional. `enable.ps1` is only for earlier read-only pilots. Rollback restores the prior daemon, original native and journal, removes the opt-in and reboots. The standard public testing backup is left untouched; after rolling back to r5, its own rollback remains available. Unknown daemon versions and native profiles are refused.
-
-The full pilot ZIP must include `nlclient-6.4-8.patch.gz`, `native-journal.ps1`
-and `apply-patch.ps1` beside deploy.ps1. The GitHub CI base artifact includes the
-scripts but cannot include the reviewed journal until it has been added to the
-repository; the separately assembled pilot ZIP includes that journal. Do not use
-an unbundled artifact as a complete installer. No custom Windows exe is required.
-
-On the verified official baseline, a valid old root-only opt-in marker from previous experiments is archived in the verified pilot backup after services stop. Unknown marker formats, symlinks and unresolved commands still cause refusal. The archived marker is not re-enabled by rollback. Installation never changes the configured maximum supply temperature.
-
-Failed swaps capture local startup diagnostics before recovery. If a recovery reboot is requested, its lock is retained until the official files and running processes have been independently verified. Do not delete an active lock or clear the native screen guard. Supply writes remain subject to runtime readiness.
+Based on [Unfr0zen v0.6.1](https://github.com/unfr0zen/unfr0zen/releases/tag/v0.6.1). Fork source under GNU GPL v3; third-party firmware rights are separate. Experimental, no warranty.
