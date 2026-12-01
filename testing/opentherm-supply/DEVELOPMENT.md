@@ -101,3 +101,13 @@ an unbundled artifact as a complete installer. No custom Windows exe is required
 On the verified official baseline, a valid old root-only opt-in marker from previous experiments is archived in the verified pilot backup after services stop. Unknown marker formats, symlinks and unresolved commands still cause refusal. The archived marker is not re-enabled by rollback. Installation never changes the configured maximum supply temperature.
 
 Failed swaps capture local startup diagnostics before recovery. If a recovery reboot is requested, its lock is retained until the official files and running processes have been independently verified. Do not delete an active lock or clear the native screen guard. Supply writes remain subject to runtime readiness.
+
+## Assemble a public candidate (maintainer only)
+
+Wait for the CI build and script tests to pass. Download the ARMv7 artifact for the reviewed source commit. Keep the original managed journal private. Run:
+
+```sh
+python3 testing/opentherm-supply/package-public.py CI_ARTIFACT.zip PRIVATE_JOURNAL.gz unfr0zen-opentherm-supply-v0.6.1-windows.zip --source-commit REVIEWED_COMMIT
+```
+
+This verifies the source commit and exact hardware-tested daemon checksum, creates the forward-only recipe locally, whitelists user-facing files and writes the ZIP and checksum. It does not upload anything. The original journal, native executable and developer-only scripts are excluded. Do not publish until the forward-only reconstruction has been validated on a real installation and the replacement payload's redistribution terms have been reviewed. The public recipe contains replacement bytes derived from the open-source native builder, relocated addresses and menu edits; removal of original undo bytes is not by itself legal clearance.

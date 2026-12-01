@@ -36,7 +36,7 @@ jobs:
           sh testing/opentherm-supply/test-pilot.sh
           pwsh -NoProfile -Command '$errors = $null; $tokens = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("testing/opentherm-supply/enable.ps1", [ref]$tokens, [ref]$errors); if ($errors.Count) { $errors | Write-Error; exit 1 }'
           pwsh -NoProfile -File testing/opentherm-supply/test-native-journal.ps1
-          python3 -m py_compile testing/opentherm-supply/make-forward-recipe.py
+          python3 -m py_compile testing/opentherm-supply/make-forward-recipe.py testing/opentherm-supply/package-public.py
           pwsh -NoProfile -Command '$errors = $null; $tokens = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("testing/opentherm-supply/apply-recipe.ps1", [ref]$tokens, [ref]$errors); if ($errors.Count) { $errors | Write-Error; exit 1 }'
           pwsh -NoProfile -Command '$errors = $null; $tokens = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("testing/opentherm-supply/deploy.ps1", [ref]$tokens, [ref]$errors); if ($errors.Count) { $errors | Write-Error; exit 1 }'
           pwsh -NoProfile -Command '$errors = $null; $tokens = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("testing/opentherm-supply/rollback.ps1", [ref]$tokens, [ref]$errors); if ($errors.Count) { $errors | Write-Error; exit 1 }'
@@ -105,7 +105,9 @@ jobs:
             nestlocal-armv7-
 
       - name: Test OpenTherm parser and discovery
-        run: cargo test --locked -p nestlocal --bin nestlocal opentherm::tests
+        run: |
+          cargo test --locked -p nestlocal --bin nestlocal opentherm::tests
+          cargo test --locked -p nestlocal --bin nestlocal opentherm_supply::tests
 
       - name: Test True Radiant equipment discovery and commands
         run: cargo test --locked -p nestlocal --bin nestlocal true_radiant
