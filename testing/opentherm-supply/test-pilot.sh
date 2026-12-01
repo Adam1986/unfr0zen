@@ -60,3 +60,15 @@ restore_monitoring
 [ "$sleep_restore" = 0 ]
 [ "$(cat "$actions")" = "$(printf 'monitor nlsleepd\nmonitor nestlocal\nmonitor nlclient')" ]
 echo "Normal-boot monitoring order test passed"
+
+# Test opt-in creation and refusal to replace an existing file.
+rm "$opt"
+create_opt_in
+[ "$(cat "$opt")" = "1 100" ]
+[ "$(command stat -c %a "$opt")" = 600 ]
+if create_opt_in; then exit 1; fi
+rm "$opt"
+ln -s "$tmp/source" "$opt"
+if create_opt_in; then exit 1; fi
+[ -L "$opt" ]
+echo "Opt-in creation and no-overwrite checks passed"

@@ -127,6 +127,29 @@ worker_ready() {
     done
     return 1
 }
+postboot_checks() {
+    pc_try=0
+    while [ "$pc_try" -lt 5 ]; do
+        if running_image nlclient "$native" "$new_native" &&
+            running_image nestlocal "$daemon" "$vb_test" &&
+            monit summary | grep -q "Process 'nlsleepd' *Running" &&
+            absent /var/run/unfr0zen-screen.attempt; then
+            if worker_ready && running_image nlclient "$native" "$new_native" &&
+                running_image nestlocal "$daemon" "$vb_test" &&
+                absent /var/run/unfr0zen-screen.attempt; then return 0; fi
+        fi
+        pc_try=$((pc_try+1)); sleep 2
+    done
+    return 1
+}
+create_opt_in() {
+    absent "$opt" || return 1
+    ci_tmp=$(mktemp "$opt.new.XXXXXX") || return 1
+    if ! printf '1 100\n' > "$ci_tmp" || ! chmod 600 "$ci_tmp" ||
+        ! ln "$ci_tmp" "$opt"; then rm -f "$ci_tmp"; return 1; fi
+    rm -f "$ci_tmp"
+    legacy_opt_valid && [ "$(cat "$opt")" = "1 100" ]
+}
 restore_original() {
     verify_backup || return 1
     stop_if_running nestlocal && stop_if_running nlclient || return 1
@@ -281,7 +304,7 @@ trap cleanup 0
 trap 'exit 1' HUP INT TERM
 [ "$(id -u)" = 0 ] && [ "$(uname -m)" = armv7l ] || die "root on ARMv7 required"
 [ -e /sys/bus/platform/devices/0.sensor-mcu-gpios/detect#/value ] || die "Gen 3 not confirmed"
-for tool in sha256sum awk monit readlink mktemp pidof grep nohup reboot tar gzip dd od cut tr wc stat; do command -v "$tool" >/dev/null || die "missing $tool"; done
+for tool in sha256sum awk monit readlink mktemp pidof grep nohup reboot tar gzip dd od cut tr wc stat ln; do command -v "$tool" >/dev/null || die "missing $tool"; done
 case "$(cat /etc/unfr0zen/version)" in "unfr0zen v0.6.1"|"unfr0zen 0.6.1"|v0.6.1|0.6.1) ;; *) die "official v0.6.1 required";; esac
 for d in "$base" "$base/bin" /etc/unfr0zen /etc/nestlocal /nestlabs/sbin; do
     [ -d "$d" ] && [ ! -L "$d" ] || die "unsafe directory $d"
@@ -293,24 +316,47 @@ done
 awk '$2=="/" && $4 ~ /(^|,)rw(,|$)/ {ok=1} END {exit !ok}' /proc/mounts || die "root must already be writable"
 official=$(awk '$2=="bin/nestlocal" {print $1}' "$base/manifest")
 valid_hash "$official" || die "invalid official daemon manifest"
-case "$operation" in install|rollback|verify) ;; *) die "unknown operation";; esac
-if [ "$operation" = verify ]; then
+case "$operation" in install|rollback|verify|enable) ;; *) die "unknown operation";; esac
+if [ "$operation" = verify ] || [ "$operation" = enable ]; then
     # Read-only, after a normal boot. Do not stop sleep, enable writes, or
     # modify backups. A short lived SSH session is enough for a snapshot.
-    absent "$lock" || die "deployment/recovery lock present"
+    if [ "$operation" = enable ]; then
+        mkdir -m 700 "$lock" || die "deployment/recovery lock present"
+        locked=1
+    else
+        absent "$lock" || die "deployment/recovery lock present"
+    fi
     verify_backup || die "verified pilot backup not found"
     match "$native" "$new_native" && match "$daemon" "$vb_test" &&
         match "$journal" "$new_journal" || die "managed files do not match the recorded pilot"
-    absent "$opt" || die "expected read-only pilot; opt-in unexpectedly present"
+    if [ "$operation" = enable ]; then
+        absent "$opt" || die "already enabled or unknown opt-in; do not overwrite"
+    elif ! absent "$opt"; then
+        legacy_opt_valid && [ "$(cat "$opt")" = "1 100" ] || die "unknown opt-in"
+    fi
     no_pending || die "unresolved supply command"
     monit summary
     echo "Verified managed native and daemon files and journal."
-    running_image nlclient "$native" "$new_native" || die "native process not verified"
-    running_image nestlocal "$daemon" "$vb_test" || die "daemon process not verified"
-    monit summary | grep -q "Process 'nlsleepd' *Running" || die "sleep service not running"
-    absent /var/run/unfr0zen-screen.attempt || die "screen startup guard present"
-    worker_ready || die "managed worker heartbeat not verified"
-    echo "POSTBOOT VERIFIED: read-only pilot, worker live, supply writes remain disabled"
+    # A transient Monit PID-changed status must settle to Running. Do not
+    # accept a different executable or an unstable process.
+    postboot_checks || die "postboot services or worker not verified; leave writes unchanged"
+    if [ "$operation" = enable ]; then
+        # Confirm OpenTherm and whole-degree native setting before opt-in.
+        grep -q 'key="heatlinkheat" value="opentherm"' /media/user-config/settings.config || die "OpenTherm not configured"
+        awk '/<s key="supplytemp" value="/ {v=$0; sub(/^.*<s key="supplytemp" value="/,"",v); sub(/".*$/,"",v); n++; if(v ~ /^[0-9]+$/ && v%65536==0 && v/65536>=1 && v/65536<=100) ok++}
+             END {exit !(n==1 && ok==1)}' /media/user-config/settings.config || die "invalid current native maximum supply setting"
+        no_pending && absent /var/run/unfr0zen-screen.attempt || die "native state changed"
+        create_opt_in || die "could not create opt-in without overwriting"
+        sync
+        echo "Write opt-in created. No temperature command sent; no binaries replaced."
+        # All services are already monitored and running; no live restart.
+        schedule_reboot || die "opt-in saved; normal manual reboot required"
+        echo "ENABLE VERIFIED ON DISK: normal reboot pending"
+    elif absent "$opt"; then
+        echo "POSTBOOT VERIFIED: read-only pilot, worker live, supply writes remain disabled"
+    else
+        echo "POSTBOOT VERIFIED: worker live, write opt-in present; verify HA readiness"
+    fi
     exit 0
 fi
 mkdir -m 700 "$lock" || die "deployment or recovery lock exists; investigate before retrying"

@@ -1,5 +1,5 @@
-param([switch]$Rollback,[switch]$Verify)
-if ($Rollback -and $Verify) { throw 'Choose rollback or verification, not both.' }
+param([switch]$Rollback,[switch]$Verify,[switch]$Enable)
+if (@($Rollback,$Verify,$Enable).Where({$_}).Count -gt 1) { throw 'Choose one operation.' }
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $dir=$PSScriptRoot
@@ -55,7 +55,7 @@ function Get-CurrentNative([string]$Ip,[string]$Destination) {
     Remove-Item -LiteralPath $archive
 }
 $archiveBytes=0; $expected='0'*64; $originalJournal='0'*64; $staging=$null
-$operation=if ($Rollback) {'rollback'} elseif ($Verify) {'verify'} else {'install'}
+$operation=if ($Rollback) {'rollback'} elseif ($Verify) {'verify'} elseif ($Enable) {'enable'} else {'install'}
 if ($operation -eq 'install') {
     Write-Host 'Pilot only: official Unfr0zen v0.6.1, reviewed 6.4-8 native image, OpenTherm, MQTT for write control.'
     Write-Host 'Restore the standard OpenTherm test to official v0.6.1 first. Disable any automations that could change supply temperature.'
@@ -68,7 +68,7 @@ if ($operation -eq 'install') {
     Write-Host 'Using the Nest Pro Setup setting range (1-100 C). Your current maximum is unchanged.'
 }
 do { $ip=(Read-Host 'Nest IP address').Trim() } until (Valid-IP $ip)
-$confirm=if ($Rollback) {'ROLLBACK'} elseif ($Verify) {'VERIFY'} else {'DEPLOY'}
+$confirm=if ($Rollback) {'ROLLBACK'} elseif ($Verify) {'VERIFY'} elseif ($Enable) {'ENABLE'} else {'DEPLOY'}
 try {
     if ($operation -eq 'install') {
         $staging=Join-Path ([IO.Path]::GetTempPath()) ('ot-supply-'+[guid]::NewGuid().ToString('N'))
@@ -91,6 +91,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Could not prepare transfer archive' }
         $archiveBytes=(Get-Item -LiteralPath $archive).Length
     }
+    if ($Enable) { Write-Host 'Disable any supply-temperature automations first. This enables the native 1-100 C setting range without changing the current temperature; a normal reboot follows.' }
     if ((Read-Host "Type $confirm to $operation on $ip") -cne $confirm) { return }
     $remote="operation=$operation; expected=$expected; original_journal=$originalJournal; archive_bytes=$archiveBytes" + [char]10 +
         ([IO.File]::ReadAllText((Join-Path $dir 'remote-deploy.sh')).Replace([string][char]13,''))
@@ -100,7 +101,8 @@ try {
     $info.UseShellExecute=$false
     $info.RedirectStandardInput=$true
     if ($Verify) { Write-Host 'Read-only postboot checks. No services stopped or files changed.' }
-    else { Write-Host 'A successful operation reboots the thermostat. Writes remain disabled during this pilot.' }
+    elseif ($Enable) { Write-Host 'Checking the installed pilot before creating the write opt-in and rebooting. No binaries will be replaced.' }
+    else { Write-Host 'A successful operation reboots the thermostat. Initial installation leaves writes disabled.' }
     Write-Host 'Wake the Nest now and authenticate promptly.'
     [void](Read-Host 'Press Enter when awake')
     $p=[Diagnostics.Process]::Start($info)
