@@ -104,14 +104,31 @@ record_restore
 [ "$vb_restore" = "$official" ] && match "$vb_restore_file" "$official"
 echo "Verified baseline detection and rollback-target tests passed"
 
-# Equivalent gzip encodings verify against the same raw journal.
+# Emulate the older Nest gzip: -dc works, -t is not implemented.
 printf journal-content > "$tmp/raw"
 new_journal_raw=$(hash "$tmp/raw")
+new_journal_size=$(wc -c < "$tmp/raw")
 gzip -c "$tmp/raw" > "$tmp/one.gz"
 gzip -n -c "$tmp/raw" > "$tmp/two.gz"
+gzip() {
+    case "$1" in
+        -dc) command gzip "$@" ;;
+        *) return 1 ;;
+    esac
+}
 managed_journal_matches "$tmp/one.gz"
 managed_journal_matches "$tmp/two.gz"
+# A truncated trailer can emit all expected bytes but must fail on exit status.
+dd if="$tmp/one.gz" of="$tmp/truncated.gz" bs=1 count="$(( $(wc -c < "$tmp/one.gz") - 1 ))" 2>/dev/null
+if managed_journal_matches "$tmp/truncated.gz"; then exit 1; fi
+printf journal-contend > "$tmp/wrong"
+command gzip -c "$tmp/wrong" > "$tmp/wrong.gz"
+if managed_journal_matches "$tmp/wrong.gz"; then exit 1; fi
 printf x >> "$tmp/raw"
-gzip -c "$tmp/raw" > "$tmp/bad.gz"
+command gzip -c "$tmp/raw" > "$tmp/bad.gz"
 if managed_journal_matches "$tmp/bad.gz"; then exit 1; fi
-echo "Managed journal content validation passed"
+dd if=/dev/zero bs=1024 count=128 2>/dev/null | command gzip -c > "$tmp/oversize.gz"
+if managed_journal_matches "$tmp/oversize.gz"; then exit 1; fi
+ln -s "$tmp/one.gz" "$tmp/link.gz"
+if managed_journal_matches "$tmp/link.gz"; then exit 1; fi
+echo "Managed journal validation passed without gzip -t (including corrupt, oversized and symlink rejection)"

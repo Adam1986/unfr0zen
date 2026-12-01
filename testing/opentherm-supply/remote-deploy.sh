@@ -20,6 +20,7 @@ verified=0
 stock_native=d382a5571fa8d8e83016c7ee3ec7104560ffc4d63f57b041654d16ddfc5db12e
 new_native=659aa48b5a4b1c2a2e0b40f2e4633301c1985282959fe91698ade254c0dc13a1
 new_journal_raw=a0ee6bcf9b1749f75ed7a10f7cb94e7479b1e14bf480dde9747c051ee9767271
+new_journal_size=46371
 stock_elf=d28f3e8ec232c4ef122f72ceb1028ddf480a0ad8454677bfc9e818a13cbb7c52
 # Exact public r5 artifact 15461899855.
 public_r5=5d64c7e6b339cd6f623bb2c4e2292f371ebe87a03e0eeeeabb63b695b30f0926
@@ -39,12 +40,27 @@ journal_matches() {
 }
 # Gzip encoding can differ by Windows/.NET version. Pin the exact expanded
 # UFP1 bytes, and separately check the compressed transport hash on install.
-managed_journal_matches() {
+managed_journal_matches() (
     regular "$1" || return 1
     [ "$(wc -c < "$1")" -le 1048576 ] || return 1
-    [ "$(gzip -dc "$1" 2>/dev/null | dd bs=1 count=46372 2>/dev/null | sha256sum | awk '{print $1}')" = "$new_journal_raw" ] || return 1
-    gzip -t "$1" 2>/dev/null
-}
+    # The Nest's gzip lacks -t. Decode once, bound the output to one byte
+    # beyond the exact reviewed length, and capture gzip's own exit status
+    # separately from dd (POSIX sh does not guarantee pipefail).
+    mj_tmp=$(mktemp -d /tmp/ot-supply-journal.XXXXXX) || return 1
+    trap 'rm -f "$mj_tmp/raw" "$mj_tmp/status"; rmdir "$mj_tmp"' 0
+    trap 'exit 1' HUP INT TERM
+    (
+        if gzip -dc "$1" 2>/dev/null; then
+            printf '0\n' > "$mj_tmp/status"
+        else
+            printf '1\n' > "$mj_tmp/status"
+        fi
+    ) | dd bs=1 count="$((new_journal_size+1))" of="$mj_tmp/raw" 2>/dev/null || return 1
+    [ -f "$mj_tmp/status" ] &&
+        [ "$(cat "$mj_tmp/status")" = 0 ] &&
+        [ "$(wc -c < "$mj_tmp/raw")" -eq "$new_journal_size" ] &&
+        match "$mj_tmp/raw" "$new_journal_raw"
+)
 no_pending() {
     for entry in ot-managed.inflight ot-managed.arm ot-managed.request; do
         absent "$run/$entry" || return 1
@@ -472,11 +488,12 @@ install)
     [ "$(tar -tf "$stage/input.tar")" = "$(printf 'nlclient.candidate\nnlclient.undo.gz\nnestlocal-armv7')" ] || die "unexpected archive members"
     mkdir "$stage/files"
     tar -xf "$stage/input.tar" -C "$stage/files"
-    match "$stage/files/nlclient.candidate" "$new_native" &&
-        match "$stage/files/nlclient.undo.gz" "$managed_journal" &&
-        managed_journal_matches "$stage/files/nlclient.undo.gz" &&
-        journal_matches "$stage/files/nlclient.undo.gz" "$new_native" &&
-        match "$stage/files/nestlocal-armv7" "$expected" || die "candidate checksum mismatch"
+    match "$stage/files/nlclient.candidate" "$new_native" || die "staged native executable checksum mismatch"
+    match "$stage/files/nlclient.undo.gz" "$managed_journal" || die "staged compressed journal checksum mismatch"
+    managed_journal_matches "$stage/files/nlclient.undo.gz" || die "staged journal decompression, length or expanded checksum mismatch"
+    journal_matches "$stage/files/nlclient.undo.gz" "$new_native" || die "staged journal firmware identifiers mismatch"
+    match "$stage/files/nestlocal-armv7" "$expected" || die "staged Nestlocal daemon checksum mismatch"
+    echo "Staged native executable, rollback journal and daemon verified."
     rm "$stage/input.tar"
     # Leave conservative space for staging one native image on root.
     root_free=$(df -k / | awk 'NR==2 {print $4}')
