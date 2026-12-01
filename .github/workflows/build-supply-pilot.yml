@@ -5,6 +5,8 @@ on:
   push:
     branches:
       - feature/opentherm-supply-v061
+    tags:
+      - 'opentherm-supply-testing-v0.6.1-r*'
 
 permissions:
   contents: read
@@ -40,7 +42,8 @@ jobs:
           sh testing/opentherm-supply/test-pilot.sh
           pwsh -NoProfile -Command '$errors = $null; $tokens = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("testing/opentherm-supply/enable.ps1", [ref]$tokens, [ref]$errors); if ($errors.Count) { $errors | Write-Error; exit 1 }'
           pwsh -NoProfile -File testing/opentherm-supply/test-native-journal.ps1
-          python3 -m py_compile testing/opentherm-supply/make-forward-recipe.py testing/opentherm-supply/package-public.py
+          python3 -m py_compile testing/opentherm-supply/local_native.py testing/opentherm-supply/package-public.py
+          pwsh -NoProfile -Command '$errors = $null; $tokens = $null; foreach ($path in @("testing/opentherm-supply/local-native.ps1","testing/opentherm-supply/apply-local.ps1")) { [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors); if ($errors.Count) { $errors | Write-Error; exit 1 } }'
           pwsh -NoProfile -Command '$errors = $null; $tokens = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("testing/opentherm-supply/apply-recipe.ps1", [ref]$tokens, [ref]$errors); if ($errors.Count) { $errors | Write-Error; exit 1 }'
           pwsh -NoProfile -Command '$errors = $null; $tokens = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("testing/opentherm-supply/deploy.ps1", [ref]$tokens, [ref]$errors); if ($errors.Count) { $errors | Write-Error; exit 1 }'
           pwsh -NoProfile -Command '$errors = $null; $tokens = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("testing/opentherm-supply/rollback.ps1", [ref]$tokens, [ref]$errors); if ($errors.Count) { $errors | Write-Error; exit 1 }'
@@ -60,6 +63,7 @@ jobs:
             build-essential \
             pkg-config \
             clang \
+            clang-19 \
             binutils-arm-linux-gnueabihf \
             python3-pip \
             python3-venv
@@ -142,54 +146,92 @@ jobs:
             --profile thermostat \
             --target armv7-unknown-linux-gnueabihf.2.19
 
-      - name: Prepare build artifact
+      - name: Build reviewed native objects and verify local linker
         run: |
-          mkdir -p build
+          mkdir -p build/normal build/managed
+          git worktree add --detach /tmp/ot-official-base 5be13d5d6e43a9b519e60489a3350f7510b003e6
+          PATH="/usr/lib/llvm-19/bin:$PATH" sh /tmp/ot-official-base/platform/common/nlclient/build.sh "$PWD/build/normal"
+          PATH="/usr/lib/llvm-19/bin:$PATH" UNFR0ZEN_OT_SUPPLY_EXPERIMENT=4 sh platform/common/nlclient/build.sh build/managed
+          python3 testing/opentherm-supply/test-local-native.py build/normal/custom-screen.o build/managed/managed-custom-screen.o
+          pwsh -NoProfile -File testing/opentherm-supply/test-local-native.ps1 -Normal build/normal/custom-screen.o -Managed build/managed/managed-custom-screen.o
 
-          cp \
-            target/armv7-unknown-linux-gnueabihf/thermostat/nestlocal \
-            build/nestlocal-armv7
-
+      - name: Prepare complete release candidate
+        run: |
+          cp target/armv7-unknown-linux-gnueabihf/thermostat/nestlocal build/nestlocal-armv7
           file build/nestlocal-armv7
-          ls -lh build/nestlocal-armv7
-
-          arm-linux-gnueabihf-readelf \
-            -h build/nestlocal-armv7
-
+          arm-linux-gnueabihf-readelf -h build/nestlocal-armv7
           (cd build && sha256sum nestlocal-armv7 > nestlocal-armv7.sha256)
           git rev-parse HEAD > build/source-commit.txt
-          cp testing/opentherm-supply/README.md testing/opentherm-supply/deploy.ps1 testing/opentherm-supply/remote-deploy.sh testing/opentherm-supply/rollback.ps1 testing/opentherm-supply/native-journal.ps1 testing/opentherm-supply/apply-patch.ps1 testing/opentherm-supply/verify.ps1 testing/opentherm-supply/enable.ps1 build/
-          cp testing/opentherm-supply/apply-recipe.ps1 testing/opentherm-supply/DEVELOPMENT.md build/
-          cp testing/opentherm-supply/deploy.sh testing/opentherm-supply/rollback.sh testing/opentherm-supply/deploy_linux.py build/
-          cp LICENSE build/LICENSE
+          cp testing/opentherm-supply/{README.md,deploy.ps1,rollback.ps1,remote-deploy.sh,native-journal.ps1,local-native.ps1,apply-local.ps1,local_native.py,native-profile.json,deploy.sh,rollback.sh,deploy_linux.py} build/
+          cp LICENSE build/
           cp integrations/zigbee2mqtt/nest-learning-thermostat.mjs build/
           mkdir -p build/custom_components
           cp -r integrations/home-assistant/custom_components/unfr0zen_matter build/custom_components/
           find build/custom_components -type d -name __pycache__ -prune -exec rm -rf {} +
+          mkdir -p release
+          python3 testing/opentherm-supply/package-public.py build release/unfr0zen-opentherm-supply-v0.6.1.zip --source-commit "$GITHUB_SHA"
 
-      - name: Upload Nestlocal artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: supply-temperature-pilot-armv7
-          path: |
-            build/nestlocal-armv7
-            build/nestlocal-armv7.sha256
-            build/source-commit.txt
-            build/remote-deploy.sh
-            build/deploy.ps1
-            build/deploy.sh
-            build/rollback.sh
-            build/deploy_linux.py
-            build/rollback.ps1
-            build/native-journal.ps1
-            build/apply-patch.ps1
-            build/apply-recipe.ps1
-            build/DEVELOPMENT.md
-            build/verify.ps1
-            build/enable.ps1
-            build/README.md
-            build/LICENSE
-            build/nest-learning-thermostat.mjs
-            build/custom_components/unfr0zen_matter/**
+          name: supply-temperature-release-candidate
+          path: release/
           if-no-files-found: error
           retention-days: 14
+
+  windows:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: supply-temperature-release-candidate
+          path: release
+      - name: Verify ZIP and extract
+        shell: pwsh
+        run: |
+          $zip = Get-Item release/unfr0zen-opentherm-supply-v0.6.1.zip
+          $expected = ((Get-Content "$($zip.FullName).sha256") -split '\s+')[0]
+          if ((Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) { throw 'Release ZIP checksum mismatch' }
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath package
+          if ((Get-Content package/source-commit.txt).Trim() -cne $env:GITHUB_SHA) { throw 'Release source mismatch' }
+          Copy-Item testing/opentherm-supply/test-local-native.ps1 package/
+      - name: Test packaged local linker in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          & ./package/test-local-native.ps1 -Normal package/normal/custom-screen.o -Managed package/managed/managed-custom-screen.o
+      - name: Test packaged local linker in PowerShell 7
+        shell: pwsh
+        run: |
+          & ./package/test-local-native.ps1 -Normal package/normal/custom-screen.o -Managed package/managed/managed-custom-screen.o
+
+  release:
+    needs: [build, windows]
+    if: github.repository == 'Adam1986/unfr0zen' && startsWith(github.ref, 'refs/tags/opentherm-supply-testing-v0.6.1-r')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: supply-temperature-release-candidate
+          path: release
+      - name: Create separate draft pre-release
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum -c unfr0zen-opentherm-supply-v0.6.1.zip.sha256)
+          test "$(unzip -p release/unfr0zen-opentherm-supply-v0.6.1.zip source-commit.txt)" = "$GITHUB_SHA"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to replace it." >&2
+            exit 1
+          fi
+          cat > notes.md <<'NOTES'
+          Experimental maximum supply temperature control for the exact reviewed Gen 3 6.4-8 native profile on official Unfr0zen v0.6.1 or the reviewed r5 daemon. Read the included README and keep a verified NAND backup and physical recovery access. Windows PowerShell and Linux installers generate the candidate and rollback journal locally from the user's own firmware. No proprietary executable, original undo bytes or private recipe is included.
+
+          This draft requires physical validation of the new installer and rollback before publication. Linux, Zigbee and Matter hardware validation remains outstanding. The standard OpenTherm release is unchanged.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" release/*.zip release/*.sha256 --verify-tag --draft --prerelease --latest=false --title "OpenTherm & True Radiant — Maximum Supply Temperature — v0.6.1 Public Testing" --notes-file notes.md

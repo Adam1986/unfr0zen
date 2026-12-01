@@ -60,8 +60,10 @@ if ($operation -eq 'install') {
     Write-Host 'Experimental maximum supply control: official Unfr0zen v0.6.1, reviewed 6.4-8 native image, OpenTherm, MQTT/Zigbee/Matter controls.'
     Write-Host 'Official v0.6.1 or reviewed OpenTherm public testing r5 supported directly. Disable supply-temperature automations first.'
     if ((Read-Host 'Type BACKUP to confirm a verified NAND backup of THIS thermostat and physical recovery access') -cne 'BACKUP') { return }
-    $patch=Join-Path $dir 'nlclient-6.4-8.recipe'
-    Check-Hash $patch 'a85db452eaf04da0211571adcc546d448b807a11772229dab42a041a7829d7e8'
+    $normal=Join-Path $dir 'normal/custom-screen.o'
+    $managed=Join-Path $dir 'managed/managed-custom-screen.o'
+    Check-Hash $normal '741ff0e23aa4555406f73b06b4d5c9c583d8b7b465493ea924354fd9fd852b7f'
+    Check-Hash $managed 'f97f12beb2d38f8025df9d4ce551b045307116eb422b2c07352b58219e66cf76'
     $binary=Join-Path $dir 'nestlocal-armv7'
     $expected=((Get-Content (Join-Path $dir 'nestlocal-armv7.sha256') -TotalCount 1) -split '\s+')[0]
     Check-Hash $binary $expected
@@ -78,7 +80,7 @@ try {
         $oldJournal=Join-Path $staging 'etc/unfr0zen/nlclient.undo.gz'
         $originalJournal=(Get-FileHash -LiteralPath $oldJournal -Algorithm SHA256).Hash.ToLowerInvariant()
         $candidate=Join-Path $staging 'candidate'
-        & (Join-Path $dir 'apply-recipe.ps1') -InstalledNative $installed -OriginalJournal $oldJournal -Recipe $patch -OutputDirectory $candidate
+        & (Join-Path $dir 'apply-local.ps1') -InstalledNative $installed -OriginalJournal $oldJournal -NormalObject $normal -ManagedObject $managed -OutputDirectory $candidate
         $native=Join-Path $candidate 'nlclient.candidate'
         $journal=Join-Path $candidate 'nlclient.undo.gz'
         Check-Hash $native '659aa48b5a4b1c2a2e0b40f2e4633301c1985282959fe91698ade254c0dc13a1'

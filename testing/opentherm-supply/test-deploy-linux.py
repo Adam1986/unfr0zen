@@ -5,18 +5,18 @@ import io
 import struct
 import tarfile
 import unittest
-from deploy_linux import parse, apply, materialize_recipe, decompress, native_archive, preflight_command
+from deploy_linux import parse, apply, decompress, native_archive, preflight_command
 
-class RecipeTests(unittest.TestCase):
+class JournalTests(unittest.TestCase):
     def setUp(self):
         self.stock=b"abcd"
         self.target=b"aXcd!!"
-        self.recipe=(b"UFR1"+struct.pack("<II",4,6)+hashlib.sha256(self.stock).digest()
+        self.raw=(b"UFP1"+struct.pack("<II",4,6)+hashlib.sha256(self.stock).digest()
                      +hashlib.sha256(self.target).digest()+struct.pack("<I",2)
-                     +struct.pack("<III",1,1,1)+b"X"+struct.pack("<III",4,0,2)+b"!!")
+                     +struct.pack("<III",1,1,1)+b"bX"+struct.pack("<III",4,0,2)+b"!!")
 
     def test_roundtrip(self):
-        raw=materialize_recipe(self.stock,self.recipe)
+        raw=self.raw
         self.assertEqual(decompress(gzip.compress(raw)),raw)
         j=parse(raw)
         self.assertEqual(apply(self.stock,j),self.target)
@@ -24,13 +24,11 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(j[-1][0],(1,b"b",b"X"))
 
     def test_invalid(self):
-        for invalid in (self.recipe+b"x",self.recipe[:-1],b"wrong",self.recipe[:80]+struct.pack("<III",99,1,1)+self.recipe[92:]):
+        for invalid in (self.raw+b"x",self.raw[:-1],b"wrong",self.raw[:80]+struct.pack("<III",99,1,1)+self.raw[92:]):
             with self.assertRaises(ValueError):
-                materialize_recipe(self.stock,invalid)
+                parse(invalid)
         with self.assertRaises(ValueError):
-            materialize_recipe(b"wxyz",self.recipe)
-        with self.assertRaises(ValueError):
-            apply(b"wxyz",parse(materialize_recipe(self.stock,self.recipe)))
+            apply(b"wxyz",parse(self.raw))
 
     def test_native_archive(self):
         def archive(entries):

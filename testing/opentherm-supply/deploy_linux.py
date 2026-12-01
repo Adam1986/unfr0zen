@@ -16,12 +16,12 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from local_native import build, journal as make_journal, verify_objects
 
 DIR = Path(__file__).resolve().parent
 STOCK = "d28f3e8ec232c4ef122f72ceb1028ddf480a0ad8454677bfc9e818a13cbb7c52"
 INSTALLED = "d382a5571fa8d8e83016c7ee3ec7104560ffc4d63f57b041654d16ddfc5db12e"
 MANAGED = "659aa48b5a4b1c2a2e0b40f2e4633301c1985282959fe91698ade254c0dc13a1"
-RECIPE = "a85db452eaf04da0211571adcc546d448b807a11772229dab42a041a7829d7e8"
 RAW = "a0ee6bcf9b1749f75ed7a10f7cb94e7479b1e14bf480dde9747c051ee9767271"
 PUBLIC_R5 = "5d64c7e6b339cd6f623bb2c4e2292f371ebe87a03e0eeeeabb63b695b30f0926"
 MAX_JOURNAL = 1048576
@@ -49,14 +49,12 @@ def decompress(data):
     require(len(raw) <= MAX_JOURNAL, "expanded journal too large")
     return raw
 
-def parse(raw, recipe=False, stock=None):
-    require(80 <= len(raw) <= MAX_JOURNAL and raw[:4] == (b"UFR1" if recipe else b"UFP1"), "invalid journal magic/size")
+def parse(raw):
+    require(80 <= len(raw) <= MAX_JOURNAL and raw[:4] == b"UFP1", "invalid journal magic/size")
     sl, ol = struct.unpack_from("<II", raw, 4)
     sh, oh = raw[12:44].hex(), raw[44:76].hex()
     count, = struct.unpack_from("<I", raw, 76)
     require(0 < sl <= ol <= MAX_IMAGE and 0 < count <= (len(raw)-80)//12, "invalid lengths/count")
-    if recipe:
-        require(stock is not None and len(stock) == sl and sha(stock) == sh, "recipe stock mismatch")
     pos, end = 80, 0
     edits = []
     for i in range(count):
@@ -68,12 +66,9 @@ def parse(raw, recipe=False, stock=None):
             require(o == sl and a == 0 and b == ol-sl, "invalid final append")
         else:
             require(o < sl and a > 0 and a == b, "invalid in-place edit")
-        if recipe:
-            before = stock[o:o+a]
-        else:
-            require(pos+a <= len(raw), "truncated original bytes")
-            before = raw[pos:pos+a]
-            pos += a
+        require(pos+a <= len(raw), "truncated original bytes")
+        before = raw[pos:pos+a]
+        pos += a
         require(pos+b <= len(raw), "truncated replacement bytes")
         after = raw[pos:pos+b]
         pos += b
@@ -96,26 +91,20 @@ def apply(source, journal, reverse=False):
     require(len(result) == dest and sha(result) == dh, "result checksum/size mismatch")
     return result
 
-def materialize_recipe(stock, recipe):
-    sl, ol, sh, oh, edits = parse(recipe, recipe=True, stock=stock)
-    raw = bytearray(b"UFP1" + recipe[4:80])
-    for offset, before, after in edits:
-        raw += struct.pack("<III", offset, len(before), len(after)) + before + after
-        require(len(raw) <= MAX_JOURNAL, "reconstructed journal too large")
-    return bytes(raw)
-
-def prepare(installed, original, recipe):
+def prepare(installed, original, normal, managed_object):
     require(sha(installed) == INSTALLED, "unsupported installed native image")
-    require(sha(recipe) == RECIPE, "forward recipe checksum mismatch")
+    verify_objects(normal, managed_object)
     original_j = parse(decompress(original))
     require(original_j[2:4] == (STOCK,INSTALLED), "incompatible original journal")
     stock = apply(installed, original_j, reverse=True)
     require(apply(stock, original_j) == installed, "original journal roundtrip failed")
-    raw = materialize_recipe(stock, recipe)
+    require(build(stock, normal, False) == installed, "official image reproduction failed")
+    candidate = build(stock, managed_object)
+    raw = make_journal(stock, candidate)
     require(sha(raw) == RAW, "reconstructed journal content mismatch")
     managed = parse(raw)
     require(managed[2:4] == (STOCK, MANAGED), "incompatible managed journal")
-    candidate = apply(stock, managed)
+    require(apply(stock, managed) == candidate, "managed forward verification failed")
     require(apply(candidate, managed, reverse=True) == stock, "managed journal roundtrip failed")
     return candidate, gzip.compress(raw, mtime=0)
 
@@ -189,12 +178,13 @@ def main():
         require(len(parts)==2 and parts[1]=="nestlocal-armv7" and re.fullmatch("[0-9a-f]{64}",parts[0])
                 and sha(daemon)==parts[0], "daemon checksum mismatch")
         expected = parts[0]
-        recipe = limited(DIR/"nlclient-6.4-8.recipe",MAX_JOURNAL)
-        require(sha(recipe)==RECIPE,"recipe checksum mismatch")
+        normal = limited(DIR/"normal/custom-screen.o",MAX_JOURNAL)
+        managed_object = limited(DIR/"managed/managed-custom-screen.o",MAX_JOURNAL)
+        verify_objects(normal, managed_object)
     host = input_ip()
     if operation == "install":
         installed, original = get_native(host)
-        candidate, journal = prepare(installed, original, recipe)
+        candidate, journal = prepare(installed, original, normal, managed_object)
         original_hash, managed_hash = sha(original), sha(journal)
         print(f"Verified stock SHA256: {STOCK}\nVerified candidate SHA256: {MANAGED}\nVerified reconstructed journal content SHA256: {RAW}")
         print("Offline patching and reverse verification passed; no thermostat changes made.")

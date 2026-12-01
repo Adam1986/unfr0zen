@@ -121,9 +121,13 @@ contains only native addresses, ABI/layout constants and checksums; original
 bytes, payload bytes and journals are not included. The menu and ELF header
 edits are generated from the local stock image. The exact installed image,
 managed candidate and expanded UFP1 journal hashes remain release gates.
-The existing installers remain unchanged until both local implementations
-are integrated and tested. Optional private offline test (do not upload stock):
+The installers now use the local generators. The private recipe-based
+instructions above are historical, not the current release process. Optional private offline test (do not upload stock):
 
 ```sh
 python3 testing/opentherm-supply/test-local-native.py NORMAL_OBJECT MANAGED_OBJECT PRIVATE_STOCK
 ```
+
+## Current secret-free packaging
+
+CI builds the daemon and the normal/managed relocatable ARM objects using the reviewed clang-19 toolchain, checks their object and linked payload hashes, and assembles a complete whitelisted ZIP using `package-public.py`. The Windows and Linux installers generate the candidate and journal locally. No stock image, precomputed recipe, journal or custom Windows executable is an input to packaging. On a supply release tag, GitHub creates a separate draft pre-release only after the build and Windows tests pass. The draft must not be published before physical validation; standard OpenTherm releases remain separate.
