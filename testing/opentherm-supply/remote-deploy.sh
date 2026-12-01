@@ -1,0 +1,329 @@
+# Pilot only: verified 6.4-8 native image and official v0.6.1 baseline.
+# operation, expected, min, max and original_journal are provided by the host.
+set -eu
+umask 077
+die() { echo "ERROR: $*" >&2; exit 1; }
+base=/media/scratch/.unfr0zen
+native=/nestlabs/sbin/nlclient
+daemon=$base/bin/nestlocal
+journal=/etc/unfr0zen/nlclient.undo.gz
+opt=/etc/nestlocal/opentherm-supply-control
+run=/var/run/unfr0zen
+backup=$base/opentherm-supply-backup-v061
+lock=$base/opentherm-public.lock
+stage=
+locked=0
+sleep_restore=0
+stopping=0
+mutating=0
+verified=0
+stock_native=d382a5571fa8d8e83016c7ee3ec7104560ffc4d63f57b041654d16ddfc5db12e
+new_native=659aa48b5a4b1c2a2e0b40f2e4633301c1985282959fe91698ade254c0dc13a1
+new_journal=df64d5919a317ff8a4cdb602f5c2d5a0e559141db6320fac0d16f7a4319b101a
+stock_elf=d28f3e8ec232c4ef122f72ceb1028ddf480a0ad8454677bfc9e818a13cbb7c52
+hash() { sha256sum "$1" | awk '{print $1}'; }
+regular() { [ -f "$1" ] && [ ! -L "$1" ]; }
+absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+match() { regular "$1" && [ "$(hash "$1")" = "$2" ]; }
+valid_hash() { case "$1" in ''|*[!0-9a-f]*) return 1;; esac; [ "$(printf '%s' "$1" | wc -c)" -eq 64 ]; }
+# Exact journal identity is verified separately; header validates the two endpoints.
+journal_matches() {
+    regular "$1" || return 1
+    header=$(gzip -dc "$1" 2>/dev/null | dd bs=1 count=76 2>/dev/null | od -An -tx1 -v | tr -d ' \n')
+    [ "$(printf '%s' "$header" | cut -c1-8)" = 55465031 ] &&
+    [ "$(printf '%s' "$header" | cut -c25-88)" = "$stock_elf" ] &&
+    [ "$(printf '%s' "$header" | cut -c89-152)" = "$2" ]
+}
+no_pending() {
+    for entry in ot-managed.inflight ot-managed.arm ot-managed.request; do
+        absent "$run/$entry" || return 1
+    done
+}
+running_image() {
+    ri_service=$1; ri_path=$2; ri_sha=$3
+    set -- $(pidof "$ri_service" 2>/dev/null || true)
+    [ "$#" -eq 1 ] && [ "$(readlink "/proc/$1/exe" 2>/dev/null)" = "$ri_path" ] &&
+        [ "$(hash "/proc/$1/exe")" = "$ri_sha" ] &&
+        monit summary | grep -q "Process '$ri_service' *Running"
+}
+healthy_pair() {
+    hp_native=$1; hp_daemon=$2; hp_count=0
+    while [ "$hp_count" -lt 60 ]; do
+        if running_image nlclient "$native" "$hp_native" &&
+            running_image nestlocal "$daemon" "$hp_daemon" &&
+            absent /var/run/unfr0zen-screen.attempt; then
+            sleep 5
+            running_image nlclient "$native" "$hp_native" &&
+                running_image nestlocal "$daemon" "$hp_daemon" &&
+                absent /var/run/unfr0zen-screen.attempt && return 0
+        fi
+        hp_count=$((hp_count+1)); sleep 2
+    done
+    return 1
+}
+# Each destination is replaced on its own filesystem; all original files are
+# durably backed up before any rename. Never claim a multi-file atomic commit.
+replace_file() {
+    rf_src=$1; rf_dst=$2; rf_hash=$3; rf_mode=$4
+    rf_tmp=$rf_dst.ot-supply.new
+    absent "$rf_tmp" || return 1
+    cp "$rf_src" "$rf_tmp" && chmod "$rf_mode" "$rf_tmp" &&
+        match "$rf_tmp" "$rf_hash" && mv -f "$rf_tmp" "$rf_dst" &&
+        match "$rf_dst" "$rf_hash"
+}
+verify_backup() {
+    [ -d "$backup" ] && [ ! -L "$backup" ] || return 1
+    regular "$backup/journal.sha256" && regular "$backup/daemon.sha256" && regular "$backup/test.sha256" || return 1
+    vb_j=$(cat "$backup/journal.sha256")
+    vb_d=$(cat "$backup/daemon.sha256")
+    vb_test=$(cat "$backup/test.sha256")
+    valid_hash "$vb_j" && valid_hash "$vb_d" && valid_hash "$vb_test" &&
+        [ "$vb_d" = "$official" ] &&
+        match "$backup/nlclient" "$stock_native" &&
+        match "$backup/nestlocal" "$vb_d" &&
+        match "$backup/nlclient.undo.gz" "$vb_j" &&
+        journal_matches "$backup/nlclient.undo.gz" "$stock_native"
+}
+restore_original() {
+    verify_backup || return 1
+    stop_service nestlocal && stop_service nlclient || return 1
+    # Do not erase an unresolved native command, even in recovery.
+    no_pending || return 1
+    for f in "$native" "$daemon" "$journal"; do
+        [ ! -L "$f.ot-supply.new" ] || return 1
+        rm -f "$f.ot-supply.new" || return 1
+    done
+    # Only our own opt-in is present during a managed operation.
+    [ ! -L "$opt" ] || return 1
+    rm -f "$opt" || return 1
+    replace_file "$backup/nlclient" "$native" "$stock_native" 755 &&
+    replace_file "$backup/nlclient.undo.gz" "$journal" "$vb_j" 600 &&
+    replace_file "$backup/nestlocal" "$daemon" "$official" 755 || return 1
+    sync
+    monit_action start nestlocal && monit_action start nlclient &&
+        healthy_pair "$stock_native" "$official"
+}
+# Monit actions are asynchronous and serialized globally.
+monit_action() {
+    action=$1
+    service=$2
+    attempt=0
+    while [ "$attempt" -lt 60 ]; do
+        if message=$(monit "$action" "$service" 2>&1); then
+            [ -z "$message" ] || printf '%s\n' "$message"
+            return 0
+        fi
+        case "$message" in
+            *"Other action already in progress"*)
+                if [ "$attempt" = 0 ]; then
+                    echo "Monit busy; waiting to $action $service"
+                fi
+                ;;
+            *) printf '%s\n' "$message" >&2; return 1 ;;
+        esac
+        attempt=$((attempt+1))
+        sleep 1
+    done
+    echo "Monit remained busy: could not $action $service" >&2
+    return 1
+}
+stop_service() {
+    service_to_stop=$1
+    monit_action stop "$service_to_stop" || return 1
+    wait_count=0
+    while [ "$wait_count" -lt 60 ]; do
+        if monit summary | grep -q "Process '$service_to_stop' *Not monitored" &&
+            ! pidof "$service_to_stop" >/dev/null 2>&1; then
+            return 0
+        fi
+        wait_count=$((wait_count+1))
+        sleep 1
+    done
+    echo "Service did not stop: $service_to_stop" >&2
+    return 1
+}
+restore_sleep() {
+    [ "$sleep_restore" = 1 ] || return 0
+    echo "Restoring normal sleep (nlsleepd)"
+    if monit_action start nlsleepd; then
+        return 0
+    fi
+    echo "WARNING: run monit start nlsleepd manually after checking deployment status" >&2
+    return 1
+}
+# A successful command means reboot has been scheduled, not that boot
+# or integration reconnection has already completed.
+schedule_reboot() {
+    reboot_log=$base/opentherm-reboot.log
+    echo "Scheduling normal thermostat reboot"
+    # Restore monitoring before reboot (Monit may persist its state).
+    # Keep cleanup armed until the reboot worker has been launched.
+    restore_sleep || return 1
+    sleep_restore=0
+    # Delay only to let the SSH command return its exit status. Never use -f.
+    nohup sh -c '
+        sleep 3
+        sync
+        if ! reboot; then
+            echo "Automatic reboot failed; restart the thermostat manually." >&2
+            exit 1
+        fi
+    ' </dev/null >"$reboot_log" 2>&1 &
+    reboot_pid=$!
+    kill -0 "$reboot_pid" 2>/dev/null || return 1
+    echo "Reboot scheduled; SSH will disconnect. Verify normal operation after boot."
+}
+
+cleanup() {
+    rc=$?
+    trap - 0 HUP INT TERM
+    if [ "$rc" -ne 0 ] && [ "$stopping" = 1 ] && [ "$verified" = 0 ]; then
+        echo "Operation failed; attempting restoration of official software" >&2
+        if [ "$mutating" = 1 ]; then
+            if ! restore_original; then
+                echo "RECOVERY FAILED: preserve $backup and $stage; lock retained at $lock. Use local recovery." >&2
+                restore_sleep || true
+                exit 1
+            fi
+            echo "Official executables and journal restored; temperature setting itself was not changed by recovery." >&2
+        else
+            if ! monit_action start nestlocal || ! monit_action start nlclient; then
+                echo "Could not restart services; preserve $backup and $stage; lock retained." >&2
+                restore_sleep || true
+                exit 1
+            fi
+        fi
+    fi
+    restore_sleep || rc=1
+    if [ "$rc" -eq 0 ] && [ -n "$stage" ]; then rm -rf "$stage" || rc=1; fi
+    if [ "$locked" = 1 ]; then rmdir "$lock" || rc=1; fi
+    [ "$rc" -eq 0 ] || echo "Check Monit and local thermostat operation before retrying. A normal restart may be necessary." >&2
+    exit "$rc"
+}
+# Test harness sources only the functions above.
+trap cleanup 0
+trap 'exit 1' HUP INT TERM
+[ "$(id -u)" = 0 ] && [ "$(uname -m)" = armv7l ] || die "root on ARMv7 required"
+[ -e /sys/bus/platform/devices/0.sensor-mcu-gpios/detect#/value ] || die "Gen 3 not confirmed"
+for tool in sha256sum awk monit readlink mktemp pidof grep nohup reboot tar gzip dd od cut tr wc; do command -v "$tool" >/dev/null || die "missing $tool"; done
+case "$(cat /etc/unfr0zen/version)" in "unfr0zen v0.6.1"|"unfr0zen 0.6.1"|v0.6.1|0.6.1) ;; *) die "official v0.6.1 required";; esac
+for d in "$base" "$base/bin" /etc/unfr0zen /etc/nestlocal /nestlabs/sbin; do
+    [ -d "$d" ] && [ ! -L "$d" ] || die "unsafe directory $d"
+done
+for f in "$native" "$daemon" "$journal"; do
+    regular "$f" && absent "$f.ot-supply.new" || die "unsafe live or staging file $f"
+    if awk -v p="$f" '$5==p {found=1} END {exit !found}' /proc/self/mountinfo; then die "mounted file $f"; fi
+done
+awk '$2=="/" && $4 ~ /(^|,)rw(,|$)/ {ok=1} END {exit !ok}' /proc/mounts || die "root must already be writable"
+official=$(awk '$2=="bin/nestlocal" {print $1}' "$base/manifest")
+valid_hash "$official" || die "invalid official daemon manifest"
+case "$operation" in install|rollback) ;; *) die "unknown operation";; esac
+mkdir -m 700 "$lock" || die "deployment or recovery lock exists; investigate before retrying"
+locked=1
+no_pending || die "unresolved supply command; preserve runtime evidence and review locally"
+absent /var/run/unfr0zen-screen.attempt || die "screen startup guard present"
+case "$operation" in
+install)
+    valid_hash "$expected" && valid_hash "$original_journal" || die "invalid transfer hashes"
+    match "$native" "$stock_native" && match "$daemon" "$official" &&
+        match "$journal" "$original_journal" && journal_matches "$journal" "$stock_native" ||
+        die "requires exact reviewed native baseline and official daemon; rollback standard test first"
+    absent "$opt" || die "existing opt-in marker; review manually"
+    grep -q 'key="heatlinkheat" value="opentherm"' /media/user-config/settings.config || die "OpenTherm not configured"
+    case "$min:$max" in *[!0-9:]*) die "invalid limits";; esac
+    [ "$min" -ge 1 ] && [ "$max" -le 100 ] && [ "$min" -lt "$max" ] || die "invalid limits"
+    # Never change the configured temperature during installation.
+    awk -v lo="$min" -v hi="$max" '
+      /<s key="supplytemp" value="/ {v=$0; sub(/^.*<s key="supplytemp" value="/,"",v); sub(/".*$/,"",v); n++; if(v ~ /^[0-9]+$/ && v%65536==0 && v/65536>=lo && v/65536<=hi) ok++}
+      END {exit !(n==1 && ok==1)}' /media/user-config/settings.config ||
+        die "current Pro Setup maximum must be a whole degree within the selected limits"
+    ;;
+rollback)
+    verify_backup || die "verified supply rollback backup not found"
+    if match "$native" "$stock_native" && match "$daemon" "$official" &&
+        match "$journal" "$vb_j" && absent "$opt"; then
+        healthy_pair "$stock_native" "$official" || die "official software not healthy"
+        echo "Already rolled back; no changes required"
+        exit 0
+    fi
+    match "$native" "$new_native" && match "$journal" "$new_journal" &&
+        match "$daemon" "$vb_test" && regular "$opt" ||
+        die "not the recorded managed installation; use local recovery"
+    ;;
+esac
+echo "Temporarily stopping sleep"
+sleep_restore=1
+stop_service nlsleepd || die "sleep did not stop"
+case "$operation" in
+install)
+    healthy_pair "$stock_native" "$official" || die "baseline services not healthy"
+    stage=$(mktemp -d "$base/opentherm-supply-stage.XXXXXX")
+    # Archive is built locally from three fixed files, never extracted into /.
+    cat > "$stage/input.tar"
+    [ "$(tar -tf "$stage/input.tar")" = "$(printf 'nlclient.candidate\nnlclient.undo.gz\nnestlocal-armv7')" ] || die "unexpected archive members"
+    mkdir "$stage/files"
+    tar -xf "$stage/input.tar" -C "$stage/files"
+    match "$stage/files/nlclient.candidate" "$new_native" &&
+        match "$stage/files/nlclient.undo.gz" "$new_journal" &&
+        journal_matches "$stage/files/nlclient.undo.gz" "$new_native" &&
+        match "$stage/files/nestlocal-armv7" "$expected" || die "candidate checksum mismatch"
+    rm "$stage/input.tar"
+    # Leave conservative space for staging one native image on root.
+    root_free=$(df -k / | awk 'NR==2 {print $4}')
+    [ "$root_free" -ge 12000 ] || die "insufficient root staging space"
+    if absent "$backup"; then
+        mkdir "$stage/backup"
+        cp -p "$native" "$stage/backup/nlclient"
+        cp -p "$daemon" "$stage/backup/nestlocal"
+        cp -p "$journal" "$stage/backup/nlclient.undo.gz"
+        printf '%s\n' "$original_journal" > "$stage/backup/journal.sha256"
+        printf '%s\n' "$official" > "$stage/backup/daemon.sha256"
+        printf '%s\n' "$expected" > "$stage/backup/test.sha256"
+        match "$stage/backup/nlclient" "$stock_native" &&
+            match "$stage/backup/nestlocal" "$official" &&
+            match "$stage/backup/nlclient.undo.gz" "$original_journal" || die "backup checksum mismatch"
+        sync
+        mv "$stage/backup" "$backup"
+        sync
+    else
+        verify_backup || die "existing backup invalid"
+        [ "$vb_j" = "$original_journal" ] && [ "$vb_test" = "$expected" ] || die "backup is for a different pilot; do not overwrite"
+    fi
+    verify_backup || die "backup validation failed"
+    ;;
+rollback)
+    healthy_pair "$new_native" "$vb_test" || die "managed services not healthy"
+    ;;
+esac
+stopping=1
+stop_service nestlocal || die "daemon did not stop"
+no_pending || die "command arrived before stop; nothing replaced"
+stop_service nlclient || die "native client did not stop"
+no_pending || die "native transaction appeared; nothing replaced"
+case "$operation" in
+install)
+    match "$native" "$stock_native" && match "$daemon" "$official" &&
+        match "$journal" "$original_journal" && absent "$opt" || die "baseline changed during preparation"
+    mutating=1
+    replace_file "$stage/files/nlclient.candidate" "$native" "$new_native" 755 || die "native replacement failed"
+    replace_file "$stage/files/nlclient.undo.gz" "$journal" "$new_journal" 600 || die "journal replacement failed"
+    replace_file "$stage/files/nestlocal-armv7" "$daemon" "$expected" 755 || die "daemon replacement failed"
+    # Explicit local opt-in, created only after all three file hashes match.
+    printf '%s %s\n' "$min" "$max" > "$opt"
+    chmod 600 "$opt"
+    sync
+    monit_action start nestlocal && monit_action start nlclient || die "could not start managed services"
+    healthy_pair "$new_native" "$expected" || die "managed services failed health check"
+    match "$journal" "$new_journal" || die "journal changed"
+    ;;
+rollback)
+    mutating=1
+    restore_original || die "official restoration failed"
+    ;;
+esac
+verified=1
+stopping=0
+echo "VERIFIED: $operation; backup retained at $backup"
+sync
+schedule_reboot || die "verified files installed; normal reboot could not be scheduled"
+echo "SUCCESS: $operation verified; reboot pending. Verify physical thermostat and integration after boot."

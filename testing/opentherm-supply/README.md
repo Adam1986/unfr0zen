@@ -64,3 +64,24 @@ patch builder remains available for generating and reviewing future variants.
 Do not upload complete native binaries or backup images. The generated
 managed journal contains byte edits and the added native payload, rather
 than a complete executable; review it before packaging.
+
+## Physical pilot (Windows only, not a public release)
+
+After the script-only verification, use the separately built ARMv7 pilot artifact.
+First roll back the standard public testing daemon to official v0.6.1. Disable
+supply-temperature automations and ensure the thermostat and normal heating
+are locally accessible. Confirm an appropriate permitted range for your system;
+no generic range is recommended. Run deploy.ps1, supply the candidate directory
+from the verified script-only run, and follow the prompts. The initial pilot
+accepts the exact observed installed binary and original journal only. It does
+not distribute a native executable. The daemon and locally generated candidate
+are transferred together. It backs up the official daemon, native executable and
+journal on scratch before replacing files, uses verified same-filesystem renames,
+and reboots after verification. Rollback.ps1 restores all three original files
+and removes the opt-in, then reboots. It does NOT restore a maximum supply
+setting that was deliberately changed during testing. Review and restore the
+setting via physical Pro Setup if necessary. Do not run the standard daemon-only
+rollback script while this native experiment is installed. A failed/interrupted
+operation may leave a recovery lock and backup: do not delete it blindly.
+Power-loss atomicity across multiple files is not guaranteed; keep NAND recovery
+available. Do not publish publicly until end-to-end physical testing passes.
