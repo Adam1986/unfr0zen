@@ -99,7 +99,7 @@ pub const TIMES: [(&str, &str); 2] = [
     ("opentherm_control_timestamp", "Requested Supply Temperature Last Calculated"),
 ];
 
-// Only the Gen 3 platform and its event schema have been validated.
+// Only the Gen 3 platform has been validated.
 pub fn supported_platform(name: &str) -> bool { name == "diamond3" }
 
 pub const GRAPH_NUMBERS: [(&str, &str); 4] = [
@@ -200,6 +200,7 @@ struct Sample {
 
 #[derive(Default)]
 struct Samples {
+    schemas: Schemas,
     diagnostics: Option<Sample>,
     control: Option<Sample>,
     capabilities: u8,
@@ -230,47 +231,208 @@ fn fresh(t: i64, now: i64) -> bool {
     (-FUTURE_TOLERANCE..=MAX_AGE).contains(&now.saturating_sub(t))
 }
 
-fn parse(line: &str) -> Option<(bool, Sample)> {
-    let mut words = line.split_whitespace();
-    let logged = words.next()?;
-    let event = words.next()?;
-    match event {
-        "RemoteModulatingBoilerDiag" => {
-            // Do not silently shift positions if another firmware adds
-            // fields, or accept arbitrary truncated records.
-            let f: Vec<_> = words.collect();
-            if f.len() != 23 { return None; }
-            let t = f[0].parse::<i64>().ok()?;
-            let mut values = Fields::new();
-            for (key, i) in [("opentherm_fault", 1), ("opentherm_ch_active", 2),
-                             ("opentherm_dhw_active", 3), ("opentherm_source_on", 4)] {
-                values.insert(key.into(), flag(f[i]));
+// Native event declarations are JSON, followed by space-delimited records.
+// Keep the schema per event: a new declaration supersedes the previous one.
+// Never guess a layout from the number of tokens on unverified firmware.
+const DIAG_EVENT: &str = "RemoteModulatingBoilerDiag";
+const CONTROL_EVENT: &str = "RethinkStateResults";
+const KNOWN_NATIVE_SHA256: &str =
+    "d382a5571fa8d8e83016c7ee3ec7104560ffc4d63f57b041654d16ddfc5db12e";
+const KNOWN_DIAG: &[&str] = &[
+    "Timestamp", "FaultIndication", "CentralHeatingActive", "HotWaterActive", "SourceOn",
+    "CoolingActive", "CentralHeating2Active", "DiagOrServiceIndication", "ServiceRequestRequired",
+    "LockoutResetFault", "LowWaterPressureFault", "GasOrFlameOutFault", "AirPressureFault",
+    "WaterOverTempFault", "OEMFaultCode", "RelativeModulationLevel", "CentralHeatingWaterPressure",
+    "BoilerSupplyWaterOutTemp", "HotWaterTemperature", "OutdoorTemperature",
+    "BoilerReturnWaterInTemp", "DiagnosticCode", "CurrentSense",
+];
+const KNOWN_CONTROL: &[&str] = &[
+    "TargetTemperature", "LowerMaintenance", "UpperMaintenance", "LowerTargetTemperature",
+    "UpperTargetTemperature", "TargetHumidity", "BoilerSetPoint", "BoilerTemperature",
+    "IsPursuingManualTargetTemperature", "IsEnforcingCompressorToggleLockout",
+    "IsEnforcingMinimumCycleTimeLockout", "FanMode", "InEmergencyHeatMode", "PowerOn",
+    "isAnyWirePowered", "SetPointType", "RethinkStateCause", "ControllerName", "ActiveTemperature",
+];
+
+#[derive(Debug, PartialEq)]
+struct Field {
+    name: String,
+    // None is used only for the exact previously validated native layout.
+    kind: Option<Value>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Schema(Vec<Field>);
+
+impl Schema {
+    fn known(names: &[&str]) -> Self {
+        Self(names.iter().map(|name| Field { name: (*name).into(), kind: None }).collect())
+    }
+
+    fn declaration(json: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(json).ok()?;
+        let fields = value.get("fields")?.as_array()?;
+        if fields.is_empty() || fields.len() > 256 { return None; }
+        let mut result: Vec<Field> = Vec::with_capacity(fields.len());
+        for field in fields {
+            let name = field.get("name")?.as_str()?;
+            let kind = field.get("type")?;
+            if name.is_empty() || result.iter().any(|f| f.name == name) { return None; }
+            if !kind.is_string() && !kind.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_string)) {
+                return None;
             }
-            for (key, i) in [("opentherm_modulation", 15), ("opentherm_water_pressure", 16),
-                             ("opentherm_flow_temperature", 17), ("opentherm_dhw_temperature", 18),
-                             ("opentherm_return_temperature", 20)] {
-                values.insert(key.into(), decimal(f[i]));
-            }
-            values.insert("opentherm_oem_fault_code".into(), code(f[14]));
-            values.insert("opentherm_diagnostic_code".into(), code(f[21]));
-            graph_values(&mut values);
-            Some((true, Sample { timestamp: t, values }))
+            result.push(Field { name: name.into(), kind: Some(kind.clone()) });
         }
-        "RethinkStateResults" => {
-            let f: Vec<_> = words.collect();
-            if f.len() != 19 { return None; }
-            let t = chrono::NaiveDateTime::parse_from_str(logged, "%Y-%m-%dT%H:%M:%S").ok()?.and_utc().timestamp();
-            let mut values = Fields::new();
-            values.insert("opentherm_requested_flow_temperature".into(), decimal(f[6]));
-            Some((false, Sample { timestamp: t, values }))
-        }
-        _ => None,
+        Some(Self(result))
+    }
+
+    fn value<'a>(&self, words: &[&'a str], name: &str, kind: &str) -> Option<&'a str> {
+        let i = self.0.iter().position(|f| f.name == name &&
+            f.kind.as_ref().is_none_or(|k| {
+                // A numeric field may be nullable, but not a string or a
+                // union containing an unrelated type.
+                k.as_str() == Some(kind) || k.as_array().is_some_and(|a|
+                    a.iter().any(|v| v.as_str() == Some(kind)) &&
+                    a.iter().all(|v| matches!(v.as_str(), Some("null")) || v.as_str() == Some(kind)))
+            }))?;
+        words.get(i).copied()
     }
 }
 
+#[derive(Default)]
+struct Schemas {
+    diagnostics: Option<Schema>,
+    control: Option<Schema>,
+}
+
+impl Schemas {
+    fn known() -> Self {
+        Self { diagnostics: Some(Schema::known(KNOWN_DIAG)), control: Some(Schema::known(KNOWN_CONTROL)) }
+    }
+
+    fn slot(&mut self, diag: bool) -> &mut Option<Schema> {
+        if diag { &mut self.diagnostics } else { &mut self.control }
+    }
+}
+
+// Check once per watcher lifetime, not once per log line. The exact
+// patched native executable tested on 6.4-8 is the only headerless fallback.
+fn known_native() -> bool {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    File::open("/nestlabs/sbin/nlclient").and_then(|mut f| std::io::copy(&mut f, &mut hash)).is_ok()
+        && hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>() == KNOWN_NATIVE_SHA256
+}
+
+// Split a line without splitting a quoted string (e.g. ControllerName).
+// A malformed quote invalidates the entire record rather than shifting data.
+fn tokens(mut rest: &str) -> Option<Vec<&str>> {
+    let mut words = Vec::new();
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() { return Some(words); }
+        if words.len() >= 256 { return None; }
+        let end = if rest.starts_with('"') {
+            let mut escaped = false;
+            let mut close = None;
+            for (i, ch) in rest.char_indices().skip(1) {
+                if escaped { escaped = false; continue; }
+                match ch {
+                    '\\' => escaped = true,
+                    '"' => { close = Some(i + 1); break; }
+                    _ => {}
+                }
+            }
+            let end = close?;
+            serde_json::from_str::<String>(&rest[..end]).ok()?;
+            if rest[end..].chars().next().is_some_and(|c| !c.is_whitespace()) { return None; }
+            end
+        } else {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            if rest[..end].contains('"') { return None; }
+            end
+        };
+        words.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+}
+
+fn event_parts(line: &str) -> Option<(&str, &str, &str)> {
+    let (logged, rest) = line.split_once(char::is_whitespace)?;
+    let (event, payload) = rest.trim_start().split_once(char::is_whitespace)?;
+    Some((logged, event, payload.trim_start()))
+}
+
+fn parse(line: &str, schemas: &Schemas) -> Option<(bool, Sample)> {
+    let (logged, event, payload) = event_parts(line)?;
+    let (diag, schema) = match event {
+        DIAG_EVENT => (true, schemas.diagnostics.as_ref()?),
+        CONTROL_EVENT => (false, schemas.control.as_ref()?),
+        _ => return None,
+    };
+    let f = tokens(payload)?;
+    if f.len() != schema.0.len() { return None; }
+    let get = |name, kind| schema.value(&f, name, kind);
+    let mut values = Fields::new();
+    let t = if diag {
+        let t = get("Timestamp", "integer")?.parse::<i64>().ok()?;
+        for (key, name) in [("opentherm_fault", "FaultIndication"),
+                             ("opentherm_ch_active", "CentralHeatingActive"),
+                             ("opentherm_dhw_active", "HotWaterActive"),
+                             ("opentherm_source_on", "SourceOn")] {
+            values.insert(key.into(), get(name, "integer").map_or(Value::Null, flag));
+        }
+        for (key, name) in [("opentherm_modulation", "RelativeModulationLevel"),
+                             ("opentherm_water_pressure", "CentralHeatingWaterPressure"),
+                             ("opentherm_flow_temperature", "BoilerSupplyWaterOutTemp"),
+                             ("opentherm_dhw_temperature", "HotWaterTemperature"),
+                             ("opentherm_return_temperature", "BoilerReturnWaterInTemp")] {
+            values.insert(key.into(), get(name, "decimal").map_or(Value::Null, decimal));
+        }
+        for (key, name) in [("opentherm_oem_fault_code", "OEMFaultCode"),
+                             ("opentherm_diagnostic_code", "DiagnosticCode")] {
+            values.insert(key.into(), get(name, "integer").map_or(Value::Null, code));
+        }
+        graph_values(&mut values);
+        t
+    } else {
+        let t = chrono::NaiveDateTime::parse_from_str(logged, "%Y-%m-%dT%H:%M:%S").ok()?.and_utc().timestamp();
+        values.insert("opentherm_requested_flow_temperature".into(),
+                      get("BoilerSetPoint", "decimal").map_or(Value::Null, decimal));
+        t
+    };
+    Some((diag, Sample { timestamp: t, values }))
+}
+
 impl Samples {
+    fn new(known: bool) -> Self {
+        Self { schemas: if known { Schemas::known() } else { Schemas::default() }, ..Self::default() }
+    }
+
     fn line(&mut self, line: &str, now: i64) {
-        let Some((diag, sample)) = parse(line) else { return; };
+        if let Some((_, event, payload)) = event_parts(line) {
+            let diag = match event {
+                "%RemoteModulatingBoilerDiag" => Some(true),
+                "%RethinkStateResults" => Some(false),
+                _ => None,
+            };
+            if let Some(diag) = diag {
+                let next = Schema::declaration(payload);
+                let slot = self.schemas.slot(diag);
+                if *slot != next {
+                    if let Some(schema) = &next {
+                        crate::logf!("opentherm: {event} schema: {} fields", schema.0.len());
+                    } else {
+                        crate::logf!("opentherm: invalid {event} schema; ignoring records until valid declaration");
+                    }
+                    *slot = next;
+                    // Do not continue presenting values decoded using a superseded layout.
+                    if diag { self.diagnostics = None; } else { self.control = None; }
+                }
+                return;
+            }
+        }
+        let Some((diag, sample)) = parse(line, &self.schemas) else { return; };
         // Ignore records implausibly far in the future, including after a
         // clock adjustment. Accept equal timestamps (control recalculations
         // can occur in the same second), in file order.
@@ -333,14 +495,15 @@ impl Reader {
     }
 }
 
-/// Runs only for MQTT. No wake locks, boiler commands or settings writes.
+/// Shared by MQTT, Zigbee and Matter. No wake locks, boiler commands or settings writes.
 pub fn watch(state: Arc<Watch>, path: PathBuf, settings: PathBuf, changed: impl Fn() + Send + Sync + 'static) {
     let cache = Path::new(CAPABILITIES_PATH);
     let mut saved_caps = load_capabilities(cache);
     if let Some(bits) = saved_caps { state.learn_capabilities(bits); }
     std::thread::spawn(move || {
         let mut reader: Option<Reader> = None;
-        let mut samples = Samples::default();
+        let known = known_native();
+        let mut samples = Samples::new(known);
         let mut persist_retry = std::time::Instant::now();
         loop {
             let now = chrono::Utc::now().timestamp();
@@ -378,7 +541,7 @@ pub fn watch(state: Arc<Watch>, path: PathBuf, settings: PathBuf, changed: impl 
                 if updated || capabilities_new || ready_new { changed(); state.notify(); }
             } else {
                 reader = None;
-                samples = Samples::default();
+                samples = Samples::new(known);
                 // A failed/partial settings read is not a boiler change.
                 // Clear evidence only for an explicit non-OpenTherm mode.
                 let mut caps_changed = false;
@@ -431,15 +594,15 @@ mod tests {
             graph_values(&mut v);
             for (key, _) in GRAPH_NUMBERS { assert_eq!(v[key], Value::Null); }
         }
-        let (_, s) = parse(DIAG).unwrap();
+        let (_, s) = parse(DIAG, &Schemas::known()).unwrap();
         assert_eq!(s.values[GRAPH_NUMBERS[0].0], json!(50.5));
-        let (_, s) = parse(IDLE).unwrap();
+        let (_, s) = parse(IDLE, &Schemas::known()).unwrap();
         assert_eq!(s.values[GRAPH_NUMBERS[2].0], json!(65.4));
     }
 
     #[test]
     fn opentherm_capabilities_learn_only_valid_evidence_and_survive_missing_samples() {
-        let mut samples = Samples::default();
+        let mut samples = Samples::new(true);
         samples.line(DIAG, T);
         assert_eq!(samples.capabilities, DHW_TEMP);
         let mut values = Fields::new();
@@ -492,7 +655,7 @@ mod tests {
 
     #[test]
     fn active_diagnostics_decode_and_nulls_stay_null() {
-        let (_, s) = parse(DIAG).unwrap();
+        let (_, s) = parse(DIAG, &Schemas::known()).unwrap();
         assert_eq!(s.timestamp, T);
         assert_eq!(s.values["opentherm_ch_active"], json!(true));
         assert_eq!(s.values["opentherm_source_on"], json!(true));
@@ -507,11 +670,11 @@ mod tests {
 
     #[test]
     fn idle_and_requested_values_are_distinct() {
-        let (_, s) = parse(IDLE).unwrap();
+        let (_, s) = parse(IDLE, &Schemas::known()).unwrap();
         assert_eq!(s.values["opentherm_modulation"], json!(0));
         assert_eq!(s.values["opentherm_source_on"], json!(false));
         assert_eq!(s.values["opentherm_flow_temperature"], json!(65.4));
-        let (diag, s) = parse(CONTROL).unwrap();
+        let (diag, s) = parse(CONTROL, &Schemas::known()).unwrap();
         assert!(!diag);
         assert_eq!(s.timestamp, T);
         assert_eq!(s.values["opentherm_requested_flow_temperature"], json!(55));
@@ -519,7 +682,7 @@ mod tests {
 
     #[test]
     fn old_records_do_not_overwrite_new_ones_and_expire() {
-        let mut samples = Samples::default();
+        let mut samples = Samples::new(true);
         samples.line(DIAG, T);
         samples.line(CONTROL, T);
         samples.line(&IDLE.replace("1767225600", "1767225599"), T);
@@ -541,7 +704,7 @@ mod tests {
         let (part, last) = DIAG.rsplit_once(' ').unwrap();
         std::fs::write(&path, part).unwrap();
         let mut reader = Reader::open(&path).unwrap();
-        let mut samples = Samples::default();
+        let mut samples = Samples::new(true);
         reader.read(&mut samples, T).unwrap();
         assert!(samples.diagnostics.is_none());
         writeln!(std::fs::OpenOptions::new().append(true).open(&path).unwrap(), " {last}").unwrap();
@@ -558,11 +721,79 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    fn header(event: &str, fields: &[(&str, &str)]) -> String {
+        let fields: Vec<_> = fields.iter().map(|(name, kind)| json!({"name":name,"type":[kind,"null"]})).collect();
+        format!("2026-01-01T00:00:00 %{event} {}", json!({"fields":fields}))
+    }
+
+    #[test]
+    fn opentherm_schema_reordered_extended_and_missing_fields() {
+        let mut samples = Samples::new(false);
+        samples.line(DIAG, T);
+        assert!(samples.diagnostics.is_none()); // no guesses on unknown firmware
+        samples.line(&header(DIAG_EVENT, &[
+            ("BoilerReturnWaterInTemp", "decimal"), ("Extra", "string"),
+            ("Timestamp", "integer"), ("BoilerSupplyWaterOutTemp", "decimal"),
+            ("CentralHeatingWaterPressure", "decimal"), ("RelativeModulationLevel", "decimal"),
+            ("SourceOn", "integer"), ("CentralHeatingActive", "integer"), ("HotWaterActive", "integer"),
+        ]), T);
+        samples.line("2026-01-01T00:00:00 RemoteModulatingBoilerDiag 39.2 \"new field with spaces\" 1767225600 50.5 1.5 43 1 1 0", T);
+        let v = samples.shown(T);
+        assert_eq!(v["opentherm_return_temperature"], json!(39.2));
+        assert_eq!(v["opentherm_flow_temperature"], json!(50.5));
+        assert_eq!(v["opentherm_water_pressure"], json!(1.5));
+        assert_eq!(v["opentherm_modulation"], json!(43));
+        assert_eq!(v["opentherm_source_on"], json!(true));
+        assert_eq!(v["opentherm_fault"], Value::Null);
+        assert_eq!(v[GRAPH_NUMBERS[0].0], json!(50.5));
+        assert_eq!(samples.capabilities, RETURN | PRESSURE);
+        samples.line(&header(CONTROL_EVENT, &[("ControllerName", "string"), ("BoilerSetPoint", "decimal")]), T);
+        samples.line("2026-01-01T00:00:00 RethinkStateResults \"new controller\" 55", T);
+        assert_eq!(samples.shown(T)["opentherm_requested_flow_temperature"], json!(55));
+        samples.line("2026-01-01T00:00:00 RethinkStateResults \"unclosed 75", T);
+        assert_eq!(samples.shown(T)["opentherm_requested_flow_temperature"], json!(55));
+    }
+
+    #[test]
+    fn opentherm_schema_invalid_replacement_never_falls_back() {
+        let mut samples = Samples::new(true);
+        samples.line(DIAG, T);
+        assert!(samples.diagnostics.is_some());
+        samples.line("2026-01-01T00:00:00 %RemoteModulatingBoilerDiag {}", T);
+        samples.line(DIAG, T);
+        assert!(samples.diagnostics.is_none());
+        samples.line(&header(DIAG_EVENT, &[("Timestamp","integer"),("Timestamp","integer")]), T);
+        assert!(samples.schemas.diagnostics.is_none());
+        samples.line(&header(DIAG_EVENT, &[("Timestamp","integer"),("RelativeModulationLevel","string")]), T);
+        samples.line("2026-01-01T00:00:00 RemoteModulatingBoilerDiag 1767225600 50", T);
+        assert_eq!(samples.shown(T)["opentherm_modulation"], Value::Null);
+        samples.line(&header(DIAG_EVENT, &[("Timestamp","integer"),("RelativeModulationLevel","decimal")]), T);
+        samples.line("2026-01-01T00:00:00 RemoteModulatingBoilerDiag 1767225600 50", T);
+        assert_eq!(samples.shown(T)["opentherm_modulation"], json!(50));
+    }
+
+    #[test]
+    fn opentherm_schema_survives_rotation_and_repeated_header() {
+        let dir = std::env::temp_dir().join(format!("nestlocal-ot-schema-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("nlevent");
+        let decl = header(DIAG_EVENT, &[("RelativeModulationLevel","decimal"),("Timestamp","integer")]);
+        std::fs::write(&path, format!("{decl}\n2026-01-01T00:00:00 RemoteModulatingBoilerDiag 43 1767225600\n{decl}\n")).unwrap();
+        let mut samples = Samples::new(false);
+        Reader::open(&path).unwrap().read(&mut samples, T).unwrap();
+        assert_eq!(samples.shown(T)["opentherm_modulation"], json!(43));
+        std::fs::rename(&path, dir.join("old")).unwrap();
+        std::fs::write(&path, "2026-01-01T00:00:01 RemoteModulatingBoilerDiag 44 1767225601\n").unwrap();
+        Reader::open(&path).unwrap().read(&mut samples, T+1).unwrap();
+        assert_eq!(samples.shown(T+1)["opentherm_modulation"], json!(44));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn schema_headers_and_truncated_records_are_ignored() {
-        assert!(parse("2026-01-01T00:00:00 %RemoteModulatingBoilerDiag {}").is_none());
-        assert!(parse(DIAG.rsplit_once(' ').unwrap().0).is_none());
-        assert!(parse("2026-01-01T00:00:00 RethinkStateResults 21").is_none());
+        assert!(parse("2026-01-01T00:00:00 %RemoteModulatingBoilerDiag {}", &Schemas::known()).is_none());
+        assert!(parse(DIAG.rsplit_once(' ').unwrap().0, &Schemas::known()).is_none());
+        assert!(parse("2026-01-01T00:00:00 RethinkStateResults 21", &Schemas::known()).is_none());
         assert_eq!(flag("-"), Value::Null);
         assert_eq!(decimal("NaN"), Value::Null);
     }

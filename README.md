@@ -27,7 +27,7 @@ The ZIP includes the ARMv7 nestlocal daemon, SHA-256 checksum, source commit, Wi
 | OpenTherm temperatures and supported DHW control | Yes | Yes | Yes |
 | Extended boiler diagnostics | Yes | Yes | Experimental HA companion |
 
-These are implemented features, not a claim of physical validation. OpenTherm monitoring does not require MQTT when using Zigbee or Matter. Measurements depend on boiler and firmware capabilities. Experimental maximum supply temperature control is deliberately excluded.
+These are implemented features, not a claim of physical validation. OpenTherm monitoring does not require MQTT when using Zigbee or Matter. Measurements depend on boiler and firmware capabilities. OpenTherm decoding uses the native event declarations by field name rather than assuming a fixed field order; unknown native builds without a declaration remain unavailable. Experimental maximum supply temperature control is deliberately excluded.
 
 Read the [OpenTherm telemetry guide](testing/opentherm/README.md#how-opentherm-data-works) for how data is collected, what entities to expect, refresh timing, and practical monitoring examples.
 
