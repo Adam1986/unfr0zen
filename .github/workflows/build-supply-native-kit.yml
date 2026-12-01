@@ -87,7 +87,7 @@ jobs:
         shell: pwsh
         run: |
           Remove-Item kit/nlclient-patch-tool
-          Copy-Item testing/opentherm-supply/native-journal.ps1,testing/opentherm-supply/native-profile.json,testing/opentherm-supply/local-native.ps1,testing/opentherm-supply/apply-local.ps1,testing/opentherm-supply/test-local-native.ps1 kit/
+          Copy-Item testing/opentherm-supply/native-journal.ps1,testing/opentherm-supply/native-profile.json,testing/opentherm-supply/local-native.ps1,testing/opentherm-supply/apply-local.ps1,testing/opentherm-supply/test-local-native.ps1,testing/opentherm-supply/prepare.ps1 kit/
           Remove-Item kit/SHA256SUMS
           Push-Location kit
           @('normal/custom-screen.o','managed/managed-custom-screen.o') | ForEach-Object {

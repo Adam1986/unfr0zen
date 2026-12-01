@@ -1,57 +1,75 @@
-# Read-only native patch preparation. Nothing is installed on the Nest.
-$ErrorActionPreference = 'Stop'
-Set-Location -LiteralPath $PSScriptRoot
-function Test-NestIPv4([string]$Address) {
-    if ($Address -notmatch '^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$') { return $false }
-    foreach ($part in $Address.Split('.')) { if ([int]$part -gt 255) { return $false } }
+# Read-only local verification. No services stopped or device files changed.
+# Run without arguments to retrieve the exact installed image and journal
+# over SSH, or use both paths to reuse copies previously retrieved.
+param([string]$InstalledNative,[string]$OriginalJournal)
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+function Quote-Native([string]$s) {
+    '"' + [regex]::Replace([regex]::Replace($s, '(\\*)"', '$1$1\"'), '(\\+)$', '$1$1') + '"'
+}
+function Valid-IP([string]$s) {
+    if ($s -notmatch '^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$') { return $false }
+    foreach ($v in $s.Split('.')) { if ([int]$v -gt 255) { return $false } }
     return $true
 }
-do {
-    $NestIP = (Read-Host 'Nest IP address').Trim()
-    if (!(Test-NestIPv4 $NestIP)) { Write-Host 'Enter a valid IPv4 address.' }
-} until (Test-NestIPv4 $NestIP)
-$tool = Join-Path $PSScriptRoot 'nlclient-patch-tool.exe'
-$normal = Join-Path $PSScriptRoot 'normal\custom-screen.o'
-$managed = Join-Path $PSScriptRoot 'managed\managed-custom-screen.o'
-foreach ($line in Get-Content (Join-Path $PSScriptRoot 'SHA256SUMS')) {
-    if ($line -notmatch '^([a-f0-9]{64})  (nlclient-patch-tool\.exe|normal/custom-screen\.o|managed/managed-custom-screen\.o)$') { throw 'Unexpected checksum entry' }
-    $file = Join-Path $PSScriptRoot $Matches[2]
-    $sha = $Matches[1]
-    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sha) { throw "Package checksum mismatch: $file" }
+function Check-Hash([string]$Path,[string]$Expected) {
+    if ($Expected -cnotmatch '^[a-f0-9]{64}$' -or
+        (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Expected) { throw "Checksum mismatch: $Path" }
 }
-foreach ($file in @($tool,$normal,$managed)) { if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $file" } }
-$dir = Join-Path $PSScriptRoot ('local-preflight-' + [guid]::NewGuid().ToString('N'))
-[void](New-Item -ItemType Directory -Path $dir)
-$archive = Join-Path $dir 'native.tar'
-$ssh = (Get-Command ssh.exe -ErrorAction Stop).Source
-$tar = (Get-Command tar.exe -ErrorAction Stop).Source
-Write-Host 'Read-only preparation: no service stops, firmware changes or reboot.'
-Write-Host 'The native files remain on your computer. Do not upload or redistribute them.'
-Write-Host 'Wake the Nest by pressing the ring and keep it awake during the transfer.'
-[void](Read-Host 'Press Enter to connect and enter the SSH password promptly')
-$info = New-Object Diagnostics.ProcessStartInfo
-$info.FileName = $ssh
-$info.Arguments = '-T -o ConnectTimeout=15 root@' + $NestIP + ' "tar -cf - -C / nestlabs/sbin/nlclient etc/unfr0zen/nlclient.undo.gz"'
-$info.UseShellExecute = $false
-$info.RedirectStandardOutput = $true
-$p = [Diagnostics.Process]::Start($info)
+# Retrieve only regular native files in a read-only SSH session. Use binary
+# streams (Windows PowerShell 5.1 redirection would corrupt the archive).
+function Get-CurrentNative([string]$Ip,[string]$Destination) {
+    $command = 'set -eu; n=/nestlabs/sbin/nlclient; j=/etc/unfr0zen/nlclient.undo.gz; [ "$(id -u)" = 0 ]; [ "$(uname -m)" = armv7l ]; [ -e /sys/bus/platform/devices/0.sensor-mcu-gpios/detect#/value ]; case "$(cat /etc/unfr0zen/version)" in "unfr0zen v0.6.1"|"unfr0zen 0.6.1"|v0.6.1|0.6.1) ;; *) echo "Official v0.6.1 required" >&2; exit 1;; esac; for f in "$n" "$j"; do [ -f "$f" ] && [ ! -L "$f" ] || exit 1; done; [ "$(sha256sum "$n" | awk ''{print $1}'')" = d382a5571fa8d8e83016c7ee3ec7104560ffc4d63f57b041654d16ddfc5db12e ] || { echo "Unsupported native image" >&2; exit 1; }; d=/media/scratch/.unfr0zen; h=$(sha256sum "$d/bin/nestlocal" | awk ''{print $1}''); official=$(awk ''$2=="bin/nestlocal" {print $1}'' "$d/manifest"); case "$h" in "$official"|5d64c7e6b339cd6f623bb2c4e2292f371ebe87a03e0eeeeabb63b695b30f0926) ;; *) echo "Unsupported daemon baseline" >&2; exit 1;; esac; tar -cf - -C / nestlabs/sbin/nlclient etc/unfr0zen/nlclient.undo.gz'
+    $archive = Join-Path $Destination 'native.tar'
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = (Get-Command ssh.exe -ErrorAction Stop).Source
+    $info.Arguments = "-T -o ConnectTimeout=15 root@$Ip " + (Quote-Native $command)
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    Write-Host 'Read-only preflight. Wake the Nest and enter the SSH password promptly.'
+    [void](Read-Host 'Press Enter when awake')
+    $p = [Diagnostics.Process]::Start($info)
+    try {
+        $out = [IO.File]::Create($archive)
+        try {
+            $buffer = New-Object byte[] 8192
+            while (($n = $p.StandardOutput.BaseStream.Read($buffer,0,$buffer.Length)) -gt 0) {
+                if ($out.Length + $n -gt 34603008) { throw 'Native archive exceeds size limit' }
+                $out.Write($buffer,0,$n)
+            }
+        } finally { $out.Dispose() }
+        $p.WaitForExit()
+        if ($p.ExitCode -ne 0) { throw 'Read-only preflight refused or interrupted; no thermostat changes made.' }
+    } finally {
+        if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() }
+        $p.Dispose()
+    }
+    $tar = (Get-Command tar.exe -ErrorAction Stop).Source
+    $names = @(& $tar -tf $archive)
+    if ($LASTEXITCODE -ne 0 -or $names.Count -ne 2 -or
+        !($names -ccontains 'nestlabs/sbin/nlclient') -or
+        !($names -ccontains 'etc/unfr0zen/nlclient.undo.gz')) { throw 'Unexpected native archive' }
+    $listing = @(& $tar -tvf $archive)
+    if ($LASTEXITCODE -ne 0 -or $listing.Count -ne 2 -or @($listing | Where-Object { $_ -notmatch '^-' }).Count -ne 0) { throw 'Unexpected native archive entry type' }
+    & $tar -xf $archive -C $Destination
+    if ($LASTEXITCODE -ne 0) { throw 'Native archive extraction failed' }
+    Remove-Item -LiteralPath $archive
+}
+
+if ([bool]$InstalledNative -ne [bool]$OriginalJournal) { throw 'Specify both local inputs or neither.' }
+$normal=Join-Path $PSScriptRoot 'normal/custom-screen.o'
+$managed=Join-Path $PSScriptRoot 'managed/managed-custom-screen.o'
+Check-Hash $normal '741ff0e23aa4555406f73b06b4d5c9c583d8b7b465493ea924354fd9fd852b7f'
+Check-Hash $managed 'f97f12beb2d38f8025df9d4ce551b045307116eb422b2c07352b58219e66cf76'
+$staging=Join-Path ([IO.Path]::GetTempPath()) ('ot-supply-verify-'+[guid]::NewGuid().ToString('N'))
+[void](New-Item -ItemType Directory -Path $staging)
 try {
-    $out = [IO.File]::Create($archive)
-    try { $p.StandardOutput.BaseStream.CopyTo($out) } finally { $out.Dispose() }
-    $p.WaitForExit()
-    if ($p.ExitCode -ne 0) { throw 'Read-only SSH transfer failed; no changes made. Reawaken the Nest and retry.' }
-} finally { $p.Dispose() }
-$names = @(& $tar -tf $archive)
-if ($LASTEXITCODE -ne 0 -or $names.Count -ne 2 -or
-    !($names -ccontains 'nestlabs/sbin/nlclient') -or
-    !($names -ccontains 'etc/unfr0zen/nlclient.undo.gz')) { throw 'Unexpected native archive; refusing extraction.' }
-& $tar -xf $archive -C $dir
-if ($LASTEXITCODE -ne 0) { throw 'Archive extraction failed.' }
-$native = Join-Path $dir 'nestlabs\sbin\nlclient'
-$journal = Join-Path $dir 'etc\unfr0zen\nlclient.undo.gz'
-Write-Host "Installed native SHA256: $((Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash.ToLowerInvariant())"
-Write-Host "Undo journal SHA256: $((Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash.ToLowerInvariant())"
-& $tool --prepare-supply $native $journal $normal $managed (Join-Path $dir 'candidate')
-if ($LASTEXITCODE -ne 0) { throw "Offline preparation refused. Original files remain private in $dir. No device changes made." }
-Get-Content (Join-Path $dir 'candidate\manifest.json')
-Write-Host 'Offline candidate prepared. Do not install manually.'
+    if (!$InstalledNative) {
+        do { $ip=(Read-Host 'Nest IP address').Trim() } until (Valid-IP $ip)
+        Get-CurrentNative $ip $staging
+        $InstalledNative=Join-Path $staging 'nestlabs/sbin/nlclient'
+        $OriginalJournal=Join-Path $staging 'etc/unfr0zen/nlclient.undo.gz'
+    } else { Write-Host 'Using existing private local inputs. No SSH connection.' }
+    & (Join-Path $PSScriptRoot 'apply-local.ps1') -InstalledNative $InstalledNative -OriginalJournal $OriginalJournal -NormalObject $normal -ManagedObject $managed -OutputDirectory (Join-Path $staging 'candidate')
+    Write-Host 'Read-only verification passed. Temporary native files will be removed.'
+} finally { Remove-Item -LiteralPath $staging -Recurse -Force }

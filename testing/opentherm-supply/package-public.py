@@ -12,7 +12,7 @@ from local_native import verify_objects
 REQUIRED = {
     "nestlocal-armv7", "nestlocal-armv7.sha256", "source-commit.txt",
     "deploy.ps1", "rollback.ps1", "remote-deploy.sh", "native-journal.ps1",
-    "local-native.ps1", "local_native.py", "native-profile.json", "apply-local.ps1",
+    "local-native.ps1", "local_native.py", "native-profile.json", "apply-local.ps1", "prepare.ps1",
     "README.md", "LICENSE", "nest-learning-thermostat.mjs",
     "deploy.sh", "rollback.sh", "deploy_linux.py",
     "normal/custom-screen.o", "managed/managed-custom-screen.o",
