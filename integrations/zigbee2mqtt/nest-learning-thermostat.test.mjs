@@ -257,6 +257,8 @@ test("maximum supply commands use endpoint 55 without optimistic state", async (
     assert.equal(entity.writes.length,before);
   }
   const diagnostics=definition.fromZigbee.find(c=>c?.cluster===String(0xfc02));
-  assert.deepEqual(diagnostics.convert(null,{data:{18:"55",19:"true",20:'"confirmed"',21:'"ready"'}}),
+  // The converter is loaded in a separate VM context. Copy its scalar fields
+  // into a local object before strict comparison (different Object prototypes).
+  assert.deepEqual({...diagnostics.convert(null,{data:{18:"55",19:"true",20:'"confirmed"',21:'"ready"'}})},
     {opentherm_max_supply_temperature:55,opentherm_supply_write_ready:true,opentherm_supply_write_status:"confirmed",opentherm_supply_write_ready_reason:"ready"});
 });

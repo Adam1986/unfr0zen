@@ -13,6 +13,8 @@ This branch extends the standard [OpenTherm & True Radiant public test](https://
 
 Linux: `sh deploy.sh`.
 
+**Deployment and rollback testing:** Both Windows and Linux scripts are provided, but end-to-end installation and rollback on a physical thermostat have only been tested using Windows PowerShell. Linux deployment and rollback have not yet been validated on hardware; feedback from Linux testers is welcome.
+
 To revert, use the rollback script from the **same maximum supply package**:
 
 ```powershell

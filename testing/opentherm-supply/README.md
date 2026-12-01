@@ -26,6 +26,8 @@ The native binary checksum is checked, not just the firmware version. Other nati
 
 ## Install
 
+**Deployment and rollback testing:** Both Windows and Linux scripts are provided, but end-to-end installation and rollback on a physical thermostat have only been tested using Windows PowerShell. Linux deployment and rollback have not yet been validated on hardware; feedback from Linux testers is welcome.
+
 1. If needed, install [official Unfr0zen v0.6.1](https://github.com/unfr0zen/unfr0zen/releases/tag/v0.6.1) following the [official guide](https://unfr0zen.com/install/). Make and verify a NAND backup of this exact unit using the [official backup procedure](https://unfr0zen.com/integrations/#backup).
 2. Keep working Wi-Fi and SSH available, and confirm physical control of the thermostat. Disable any supply-temperature automations.
 3. Extract the complete maximum supply testing ZIP into a new directory. Verify its published SHA-256 if supplied. The raw CI artifact is not a complete installer; the full package must contain `nlclient-6.4-8.recipe`.
@@ -69,7 +71,7 @@ The forward recipe contains replacement edits and the generated native payload, 
 
 ## Validation and feedback
 
-Physical pilot on 6.4-8: script-only patching using the original private journal, single-stage deployment, normal reboot, MQTT control and rollback to official v0.6.1 were exercised successfully. The forward-only recipe packaging is a subsequent change and requires its own live validation. Direct upgrade from r5 and rollback to r5 have host-test coverage but have not been tested on the thermostat. No claim of broader compatibility, safety certification or production readiness.
+Physical pilot on 6.4-8 (Windows PowerShell only): script-only patching using the original private journal, single-stage deployment, normal reboot, MQTT control and rollback to official v0.6.1 were exercised successfully. The forward-only recipe packaging is a subsequent change and requires its own live validation. Direct upgrade from r5 and rollback to r5 have host-test coverage but have not been tested on the thermostat. No claim of broader compatibility, safety certification or production readiness.
 
 Report issues at [GitHub Issues](https://github.com/Adam1986/unfr0zen/issues), including firmware, Unfr0zen version, integration, installer output and native SHA-256 if requested. Remove serial numbers, IP addresses, passwords and tokens before sharing. Do not post proprietary executable files. For native hash mismatches, report the hash and firmware first; further compatibility work needs separate review.
 
