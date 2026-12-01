@@ -53,7 +53,7 @@ function Get-CurrentNative([string]$Ip,[string]$Destination) {
     if ($LASTEXITCODE -ne 0) { throw 'Native archive extraction failed' }
     Remove-Item -LiteralPath $archive
 }
-$archiveBytes=0; $expected='0'*64; $originalJournal='0'*64; $min=0; $max=0; $staging=$null
+$archiveBytes=0; $expected='0'*64; $originalJournal='0'*64; $staging=$null
 $operation=if ($Rollback) {'rollback'} else {'install'}
 if (!$Rollback) {
     Write-Host 'Pilot only: official Unfr0zen v0.6.1, reviewed 6.4-8 native image, OpenTherm, MQTT for write control.'
@@ -64,12 +64,7 @@ if (!$Rollback) {
     $binary=Join-Path $dir 'nestlocal-armv7'
     $expected=((Get-Content (Join-Path $dir 'nestlocal-armv7.sha256') -TotalCount 1) -split '\s+')[0]
     Check-Hash $binary $expected
-    Write-Host 'Choose the permitted maximum-supply setting range for your heating system, not a generic boiler range. Installation does not change the current setting.'
-    do {
-        $lo=Read-Host 'Minimum permitted setting (whole degrees C)'
-        $hi=Read-Host 'Maximum permitted setting (whole degrees C)'
-    } until ($lo -match '^[1-9][0-9]?$' -and $hi -match '^([1-9][0-9]?|100)$' -and [int]$lo -lt [int]$hi)
-    $min=[int]$lo; $max=[int]$hi
+    Write-Host 'Using the Nest Pro Setup setting range (1-100 C). Your current maximum is unchanged.'
 }
 do { $ip=(Read-Host 'Nest IP address').Trim() } until (Valid-IP $ip)
 $confirm=if ($Rollback) {'ROLLBACK'} else {'DEPLOY'}
@@ -96,7 +91,7 @@ try {
         $archiveBytes=(Get-Item -LiteralPath $archive).Length
     }
     if ((Read-Host "Type $confirm to $operation on $ip") -cne $confirm) { return }
-    $remote="operation=$operation; expected=$expected; original_journal=$originalJournal; min=$min; max=$max; archive_bytes=$archiveBytes" + [char]10 +
+    $remote="operation=$operation; expected=$expected; original_journal=$originalJournal; archive_bytes=$archiveBytes" + [char]10 +
         ([IO.File]::ReadAllText((Join-Path $dir 'remote-deploy.sh')).Replace([string][char]13,''))
     $info=New-Object Diagnostics.ProcessStartInfo
     $info.FileName=(Get-Command ssh.exe).Source

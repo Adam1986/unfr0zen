@@ -26,3 +26,28 @@ if no_pending; then exit 1; fi
 valid_hash "$sha"
 if valid_hash 'bad'; then exit 1; fi
 echo "Pilot replacement, checksum, symlink and unresolved-command guards passed"
+
+# Legacy marker must be a valid root-only file. Preserve its bytes, not
+# write permission, when moving from the verified official baseline.
+opt=$tmp/opt
+backup=$tmp/backup
+mkdir "$backup"
+archive_legacy_opt
+printf '1 100\n' > "$opt"
+chmod 600 "$opt"
+stat() { if [ "$1" = "-c" ] && [ "$2" = "%u %a" ]; then printf "0 %s\n" "$(command stat -c %a "$3")"; else command stat "$@"; fi; }
+    legacy_opt_valid
+    archive_legacy_opt
+    absent "$opt"
+    set -- "$backup"/legacy-opt-in.*
+    [ "$#" = 1 ] && [ "$(cat "$1")" = '1 100' ]
+rm -f "$opt"
+printf 'unsafe\n' > "$opt"
+chmod 600 "$opt"
+if archive_legacy_opt; then exit 1; fi
+[ "$(cat "$opt")" = unsafe ]
+rm "$opt"
+ln -s "$tmp/source" "$opt"
+if archive_legacy_opt; then exit 1; fi
+[ -L "$opt" ]
+echo "Legacy opt-in validation and preservation tests passed"

@@ -1,5 +1,5 @@
 # Pilot only: verified 6.4-8 native image and official v0.6.1 baseline.
-# operation, expected, min, max and original_journal are provided by the host.
+# operation, expected, archive_bytes and original_journal are provided by the host.
 set -eu
 umask 077
 die() { echo "ERROR: $*" >&2; exit 1; }
@@ -38,6 +38,27 @@ no_pending() {
     for entry in ot-managed.inflight ot-managed.arm ot-managed.request; do
         absent "$run/$entry" || return 1
     done
+}
+# Only a small, root-owned legacy opt-in in the old documented format
+# can be retired automatically, and only on a verified official baseline.
+legacy_opt_valid() {
+    regular "$opt" || return 1
+    [ "$(wc -c < "$opt")" -le 64 ] || return 1
+    case "$(stat -c '%u %a' "$opt")" in '0 '[0-7]00) ;; *) return 1;; esac
+    awk '{for(i=1;i<=NF;i++){n++; if($i !~ /^[0-9]+$/) bad=1; if(n==1) lo=$i+0; if(n==2) hi=$i+0}}
+         END {exit !(n==2 && !bad && lo>=1 && hi<=100 && lo<hi)}' "$opt"
+}
+archive_legacy_opt() {
+    absent "$opt" && return 0
+    legacy_opt_valid || return 1
+    legacy_sha=$(hash "$opt") || return 1
+    legacy_copy=$(mktemp "$backup/legacy-opt-in.XXXXXX") || return 1
+    cp -p "$opt" "$legacy_copy" && match "$legacy_copy" "$legacy_sha" &&
+        match "$opt" "$legacy_sha" || return 1
+    sync
+    rm "$opt" || return 1
+    sync
+    echo "Archived previous opt-in at $legacy_copy (not re-enabled on rollback)"
 }
 running_image() {
     ri_service=$1; ri_path=$2; ri_sha=$3
@@ -227,7 +248,7 @@ trap cleanup 0
 trap 'exit 1' HUP INT TERM
 [ "$(id -u)" = 0 ] && [ "$(uname -m)" = armv7l ] || die "root on ARMv7 required"
 [ -e /sys/bus/platform/devices/0.sensor-mcu-gpios/detect#/value ] || die "Gen 3 not confirmed"
-for tool in sha256sum awk monit readlink mktemp pidof grep nohup reboot tar gzip dd od cut tr wc; do command -v "$tool" >/dev/null || die "missing $tool"; done
+for tool in sha256sum awk monit readlink mktemp pidof grep nohup reboot tar gzip dd od cut tr wc stat; do command -v "$tool" >/dev/null || die "missing $tool"; done
 case "$(cat /etc/unfr0zen/version)" in "unfr0zen v0.6.1"|"unfr0zen 0.6.1"|v0.6.1|0.6.1) ;; *) die "official v0.6.1 required";; esac
 for d in "$base" "$base/bin" /etc/unfr0zen /etc/nestlocal /nestlabs/sbin; do
     [ -d "$d" ] && [ ! -L "$d" ] || die "unsafe directory $d"
@@ -250,15 +271,16 @@ install)
     match "$native" "$stock_native" && match "$daemon" "$official" &&
         match "$journal" "$original_journal" && journal_matches "$journal" "$stock_native" ||
         die "requires exact reviewed native baseline and official daemon; rollback standard test first"
-    absent "$opt" || die "existing opt-in marker; review manually"
+    if ! absent "$opt"; then
+        legacy_opt_valid || die "unrecognised or unsafe existing opt-in; review manually"
+        echo "Legacy opt-in found on official baseline; will archive it after verified backup and service stop."
+    fi
     grep -q 'key="heatlinkheat" value="opentherm"' /media/user-config/settings.config || die "OpenTherm not configured"
-    case "$min:$max" in *[!0-9:]*) die "invalid limits";; esac
-    [ "$min" -ge 1 ] && [ "$max" -le 100 ] && [ "$min" -lt "$max" ] || die "invalid limits"
     # Never change the configured temperature during installation.
-    awk -v lo="$min" -v hi="$max" '
+    awk -v lo=1 -v hi=100 '
       /<s key="supplytemp" value="/ {v=$0; sub(/^.*<s key="supplytemp" value="/,"",v); sub(/".*$/,"",v); n++; if(v ~ /^[0-9]+$/ && v%65536==0 && v/65536>=lo && v/65536<=hi) ok++}
       END {exit !(n==1 && ok==1)}' /media/user-config/settings.config ||
-        die "current Pro Setup maximum must be a whole degree within the selected limits"
+        die "current Pro Setup maximum must be a whole degree within the native 1-100 C range"
     ;;
 rollback)
     verify_backup || die "verified supply rollback backup not found"
@@ -331,7 +353,9 @@ no_pending || die "native transaction appeared; nothing replaced"
 case "$operation" in
 install)
     match "$native" "$stock_native" && match "$daemon" "$official" &&
-        match "$journal" "$original_journal" && absent "$opt" || die "baseline changed during preparation"
+        match "$journal" "$original_journal" || die "baseline changed during preparation"
+    archive_legacy_opt || die "could not safely archive existing opt-in"
+    absent "$opt" || die "opt-in unexpectedly present"
     mutating=1
     replace_file "$stage/files/nlclient.candidate" "$native" "$new_native" 755 || die "native replacement failed"
     replace_file "$stage/files/nlclient.undo.gz" "$journal" "$new_journal" 600 || die "journal replacement failed"
@@ -344,7 +368,7 @@ install)
     worker_ready || die "managed worker heartbeat not verified"
     match "$journal" "$new_journal" || die "journal changed"
     absent "$opt" || die "unexpected opt-in marker"
-    printf '%s %s\n' "$min" "$max" > "$opt"
+    printf '1 100\n' > "$opt"
     chmod 600 "$opt"
     sync
     echo "Managed worker verified; write control becomes available after reboot."

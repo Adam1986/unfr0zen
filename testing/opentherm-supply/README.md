@@ -44,8 +44,7 @@ for MQTT, retaining schema-aware telemetry and the other integrations.
 Writes remain opt-in and require a fresh managed worker and matched native ACK.
 Remaining release gates: pass host regressions; test the patch tool
 against an actual 6.4-8 installation; implement durable two-executable
-transaction and rollback with journal preservation, explicit system-specific
-temperature limits and reboot; validate cold boot, worker readiness, normal
+transaction and rollback with journal preservation, the native setting range and reboot; validate cold boot, worker readiness, normal
 heating, sleep/wake, commanded temperature and rollback. Publish only after
 these gates pass. Native setter return is not a separate Heat Link ACK.
 
@@ -70,8 +69,9 @@ than a complete executable; review it before packaging.
 After the script-only verification, use the separately built ARMv7 pilot artifact.
 First roll back the standard public testing daemon to official v0.6.1. Disable
 supply-temperature automations and ensure the thermostat and normal heating
-are locally accessible. Confirm an appropriate permitted range for your system;
-no generic range is recommended. Run deploy.ps1 and follow the prompts. The installer retrieves the installed native
+are locally accessible. The installer uses the native Pro Setup setting range
+of 1–100°C without prompting; this is not a recommended boiler operating range.
+Run deploy.ps1 and follow the prompts. The installer retrieves the installed native
 image and official journal over read-only SSH, checks both, locally applies the
 bundled managed patch, and verifies the output and reverse patch automatically.
 No prior preparation or candidate directory is required. It accepts the exact
@@ -97,3 +97,5 @@ and `apply-patch.ps1` beside deploy.ps1. The GitHub CI base artifact includes th
 scripts but cannot include the reviewed journal until it has been added to the
 repository; the separately assembled pilot ZIP includes that journal. Do not use
 an unbundled artifact as a complete installer. No custom Windows exe is required.
+
+On the verified official baseline, a valid old root-only opt-in marker from previous experiments is archived in the verified pilot backup after services stop. Unknown marker formats, symlinks and unresolved commands still cause refusal. The archived marker is not re-enabled by rollback. Installation never changes the configured maximum supply temperature.
