@@ -33,6 +33,7 @@ jobs:
         run: |
           sh -n testing/opentherm-supply/remote-deploy.sh
           sh testing/opentherm-supply/test-pilot.sh
+          pwsh -NoProfile -File testing/opentherm-supply/test-native-journal.ps1
           pwsh -NoProfile -Command '$errors = $null; $tokens = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("testing/opentherm-supply/deploy.ps1", [ref]$tokens, [ref]$errors); if ($errors.Count) { $errors | Write-Error; exit 1 }'
           pwsh -NoProfile -Command '$errors = $null; $tokens = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("testing/opentherm-supply/rollback.ps1", [ref]$tokens, [ref]$errors); if ($errors.Count) { $errors | Write-Error; exit 1 }'
           sh -n testing/opentherm/remote-deploy.sh
@@ -147,7 +148,7 @@ jobs:
 
           (cd build && sha256sum nestlocal-armv7 > nestlocal-armv7.sha256)
           git rev-parse HEAD > build/source-commit.txt
-          cp testing/opentherm-supply/README.md testing/opentherm-supply/deploy.ps1 testing/opentherm-supply/remote-deploy.sh testing/opentherm-supply/rollback.ps1 build/
+          cp testing/opentherm-supply/README.md testing/opentherm-supply/deploy.ps1 testing/opentherm-supply/remote-deploy.sh testing/opentherm-supply/rollback.ps1 testing/opentherm-supply/native-journal.ps1 testing/opentherm-supply/apply-patch.ps1 build/
           cp LICENSE build/LICENSE
           cp integrations/zigbee2mqtt/nest-learning-thermostat.mjs build/
           mkdir -p build/custom_components
@@ -165,6 +166,8 @@ jobs:
             build/remote-deploy.sh
             build/deploy.ps1
             build/rollback.ps1
+            build/native-journal.ps1
+            build/apply-patch.ps1
             build/README.md
             build/LICENSE
             build/nest-learning-thermostat.mjs

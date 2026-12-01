@@ -14,19 +14,53 @@ function Check-Hash([string]$Path,[string]$Expected) {
     if ($Expected -cnotmatch '^[a-f0-9]{64}$' -or
         (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Expected) { throw "Checksum mismatch: $Path" }
 }
+# Retrieve only regular native files in a read-only SSH session. Use binary
+# streams (Windows PowerShell 5.1 redirection would corrupt the archive).
+function Get-CurrentNative([string]$Ip,[string]$Destination) {
+    $command = 'set -eu; n=/nestlabs/sbin/nlclient; j=/etc/unfr0zen/nlclient.undo.gz; [ "$(id -u)" = 0 ]; [ "$(uname -m)" = armv7l ]; [ -e /sys/bus/platform/devices/0.sensor-mcu-gpios/detect#/value ]; case "$(cat /etc/unfr0zen/version)" in "unfr0zen v0.6.1"|"unfr0zen 0.6.1"|v0.6.1|0.6.1) ;; *) echo "Official v0.6.1 required" >&2; exit 1;; esac; for f in "$n" "$j"; do [ -f "$f" ] && [ ! -L "$f" ]; done; [ "$(sha256sum "$n" | awk ''{print $1}'')" = d382a5571fa8d8e83016c7ee3ec7104560ffc4d63f57b041654d16ddfc5db12e ] || { echo "Unsupported native image" >&2; exit 1; }; d=/media/scratch/.unfr0zen; [ "$(sha256sum "$d/bin/nestlocal" | awk ''{print $1}'')" = "$(awk ''$2=="bin/nestlocal" {print $1}'' "$d/manifest")" ] || { echo "Restore official daemon first" >&2; exit 1; }; tar -cf - -C / nestlabs/sbin/nlclient etc/unfr0zen/nlclient.undo.gz'
+    $archive = Join-Path $Destination 'native.tar'
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = (Get-Command ssh.exe -ErrorAction Stop).Source
+    $info.Arguments = "-T -o ConnectTimeout=15 root@$Ip " + (Quote-Native $command)
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    Write-Host 'Read-only preflight. Wake the Nest and enter the SSH password promptly.'
+    [void](Read-Host 'Press Enter when awake')
+    $p = [Diagnostics.Process]::Start($info)
+    try {
+        $out = [IO.File]::Create($archive)
+        try {
+            $buffer = New-Object byte[] 8192
+            while (($n = $p.StandardOutput.BaseStream.Read($buffer,0,$buffer.Length)) -gt 0) {
+                if ($out.Length + $n -gt 34603008) { throw 'Native archive exceeds size limit' }
+                $out.Write($buffer,0,$n)
+            }
+        } finally { $out.Dispose() }
+        $p.WaitForExit()
+        if ($p.ExitCode -ne 0) { throw 'Read-only preflight refused or interrupted; no thermostat changes made.' }
+    } finally {
+        if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() }
+        $p.Dispose()
+    }
+    $tar = (Get-Command tar.exe -ErrorAction Stop).Source
+    $names = @(& $tar -tf $archive)
+    if ($LASTEXITCODE -ne 0 -or $names.Count -ne 2 -or
+        !($names -ccontains 'nestlabs/sbin/nlclient') -or
+        !($names -ccontains 'etc/unfr0zen/nlclient.undo.gz')) { throw 'Unexpected native archive' }
+    $listing = @(& $tar -tvf $archive)
+    if ($LASTEXITCODE -ne 0 -or $listing.Count -ne 2 -or @($listing | Where-Object { $_ -notmatch '^-' }).Count -ne 0) { throw 'Unexpected native archive entry type' }
+    & $tar -xf $archive -C $Destination
+    if ($LASTEXITCODE -ne 0) { throw 'Native archive extraction failed' }
+    Remove-Item -LiteralPath $archive
+}
 $archiveBytes=0; $expected='0'*64; $originalJournal='0'*64; $min=0; $max=0; $staging=$null
 $operation=if ($Rollback) {'rollback'} else {'install'}
 if (!$Rollback) {
     Write-Host 'Pilot only: official Unfr0zen v0.6.1, reviewed 6.4-8 native image, OpenTherm, MQTT for write control.'
     Write-Host 'Restore the standard OpenTherm test to official v0.6.1 first. Disable any automations that could change supply temperature.'
     if ((Read-Host 'Type BACKUP to confirm a verified NAND backup of THIS thermostat and physical recovery access') -cne 'BACKUP') { return }
-    $candidate=Read-Host 'Path to the candidate folder created by the successful script-only verification'
-    $candidate=$candidate.Trim().Trim('"')
-    $native=Join-Path $candidate 'nlclient.candidate'
-    $journal=Join-Path $candidate 'nlclient.undo.gz'
-    Check-Hash $native '659aa48b5a4b1c2a2e0b40f2e4633301c1985282959fe91698ade254c0dc13a1'
-    Check-Hash $journal 'df64d5919a317ff8a4cdb602f5c2d5a0e559141db6320fac0d16f7a4319b101a'
-    $originalJournal='77cb486440decfb8945c472e65737e1bc371c4141bd400a281fcc17d627b3b77'
+    $patch=Join-Path $dir 'nlclient-6.4-8.patch.gz'
+    Check-Hash $patch 'df64d5919a317ff8a4cdb602f5c2d5a0e559141db6320fac0d16f7a4319b101a'
     $binary=Join-Path $dir 'nestlocal-armv7'
     $expected=((Get-Content (Join-Path $dir 'nestlocal-armv7.sha256') -TotalCount 1) -split '\s+')[0]
     Check-Hash $binary $expected
@@ -39,11 +73,20 @@ if (!$Rollback) {
 }
 do { $ip=(Read-Host 'Nest IP address').Trim() } until (Valid-IP $ip)
 $confirm=if ($Rollback) {'ROLLBACK'} else {'DEPLOY'}
-if ((Read-Host "Type $confirm to $operation on $ip") -cne $confirm) { return }
 try {
     if (!$Rollback) {
         $staging=Join-Path ([IO.Path]::GetTempPath()) ('ot-supply-'+[guid]::NewGuid().ToString('N'))
         [void](New-Item -ItemType Directory -Path $staging)
+        Get-CurrentNative $ip $staging
+        $installed=Join-Path $staging 'nestlabs/sbin/nlclient'
+        $oldJournal=Join-Path $staging 'etc/unfr0zen/nlclient.undo.gz'
+        $originalJournal=(Get-FileHash -LiteralPath $oldJournal -Algorithm SHA256).Hash.ToLowerInvariant()
+        $candidate=Join-Path $staging 'candidate'
+        & (Join-Path $dir 'apply-patch.ps1') -InstalledNative $installed -OriginalJournal $oldJournal -ManagedJournal $patch -OutputDirectory $candidate
+        $native=Join-Path $candidate 'nlclient.candidate'
+        $journal=Join-Path $candidate 'nlclient.undo.gz'
+        Check-Hash $native '659aa48b5a4b1c2a2e0b40f2e4633301c1985282959fe91698ade254c0dc13a1'
+        Check-Hash $journal 'df64d5919a317ff8a4cdb602f5c2d5a0e559141db6320fac0d16f7a4319b101a'
         Copy-Item -LiteralPath $native -Destination (Join-Path $staging 'nlclient.candidate')
         Copy-Item -LiteralPath $journal -Destination (Join-Path $staging 'nlclient.undo.gz')
         Copy-Item -LiteralPath $binary -Destination (Join-Path $staging 'nestlocal-armv7')
@@ -52,6 +95,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Could not prepare transfer archive' }
         $archiveBytes=(Get-Item -LiteralPath $archive).Length
     }
+    if ((Read-Host "Type $confirm to $operation on $ip") -cne $confirm) { return }
     $remote="operation=$operation; expected=$expected; original_journal=$originalJournal; min=$min; max=$max; archive_bytes=$archiveBytes" + [char]10 +
         ([IO.File]::ReadAllText((Join-Path $dir 'remote-deploy.sh')).Replace([string][char]13,''))
     $info=New-Object Diagnostics.ProcessStartInfo

@@ -71,9 +71,13 @@ After the script-only verification, use the separately built ARMv7 pilot artifac
 First roll back the standard public testing daemon to official v0.6.1. Disable
 supply-temperature automations and ensure the thermostat and normal heating
 are locally accessible. Confirm an appropriate permitted range for your system;
-no generic range is recommended. Run deploy.ps1, supply the candidate directory
-from the verified script-only run, and follow the prompts. The initial pilot
-accepts the exact observed installed binary and original journal only. It does
+no generic range is recommended. Run deploy.ps1 and follow the prompts. The installer retrieves the installed native
+image and official journal over read-only SSH, checks both, locally applies the
+bundled managed patch, and verifies the output and reverse patch automatically.
+No prior preparation or candidate directory is required. It accepts the exact
+reviewed installed native image; the original journal must reconstruct the exact
+stock image and roundtrip to the installed binary. Two SSH connections are used:
+read-only preparation, then deployment after explicit confirmation. It does
 not distribute a native executable. The daemon and locally generated candidate
 are transferred together. It backs up the official daemon, native executable and
 journal on scratch before replacing files, uses verified same-filesystem renames,
@@ -87,3 +91,9 @@ Power-loss atomicity across multiple files is not guaranteed; keep NAND recovery
 available. Do not publish publicly until end-to-end physical testing passes.
 
 The installer verifies both running executables and a fresh mode-4 worker heartbeat before creating the opt-in. The daemon initially starts without write permission; the opt-in is loaded on normal reboot. Rollback can restore exact recorded binaries even if managed startup is unhealthy, provided no unresolved command is present and the services can be stopped. The original and managed native checksums both refer to the same reviewed diagnostic schema.
+
+The full pilot ZIP must include `nlclient-6.4-8.patch.gz`, `native-journal.ps1`
+and `apply-patch.ps1` beside deploy.ps1. The GitHub CI base artifact includes the
+scripts but cannot include the reviewed journal until it has been added to the
+repository; the separately assembled pilot ZIP includes that journal. Do not use
+an unbundled artifact as a complete installer. No custom Windows exe is required.
