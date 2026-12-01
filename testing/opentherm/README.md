@@ -1,5 +1,5 @@
 # OpenTherm and True Radiant public testing (Gen 3)
-**Experimental, not an official release.** Daemon-only test for existing official Unfr0zen v0.6.1 installations on Gen 3 (Diamond3). Feature behaviour on the earlier candidate tested on Nest firmware 6.4-8 (this v0.6.1-based candidate still requires hardware validation); other firmware is welcome for compatibility testing, not yet validated. Nest firmware and Unfr0zen versions are different. No new native patch, no maximum supply temperature read/write, no direct memory reads, no additional scheduled wakes.
+**Experimental, not an official release.** Daemon-only test for existing official Unfr0zen v0.6.1 installations on Gen 3 (Diamond3). Feature behaviour on the earlier candidate tested on Nest firmware 6.4-8 ; initial Windows deployment and rollback of the v0.6.1 candidate have also been tested on 6.4-8, but broader hardware validation remains outstanding; other firmware is welcome for compatibility testing, not yet validated. Nest firmware and Unfr0zen versions are different. No new native patch, no maximum supply temperature read/write, no direct memory reads, no additional scheduled wakes.
 ## Before testing
 - **Required: NAND backup of this specific thermostat, made using the official Unfr0zen installer.** Use its Review-page backup option before setup, or the Backups page to create a backup. Keep the image, SHA-256 and associated files safely on your computer, and check its integrity. See [official backup and restore instructions](https://unfr0zen.com/integrations/#backup). Do not share NAND images: they may contain credentials and personal data. Have the official installer/recovery method and a suitable USB cable available; verify normal thermostat/Heat Link operation. Do not deploy during a critical heating period and have an alternative way to heat your home.
 - Enable SSH, confirm your configured MQTT, Zigbee or Matter integration works, disable HA update automations and optionally disable its Unfr0zen update entity. The test daemon blocks its updater/OTA claims, not separate external installers.
@@ -13,6 +13,9 @@
 - On European models using Zigbee or Thread, check upstream's [Works With Nest boiler guidance](https://unfr0zen.com/integrations/#zigbee) and confirm the existing wired Heat Link arrangement supports the selected radio mode. Do not change wiring merely to test the integration.
 
 ## Install
+
+**Deployment and rollback testing:** Both Windows and Linux scripts are provided, but end-to-end installation and rollback on a physical thermostat have only been tested using Windows PowerShell. Linux deployment and rollback have not yet been validated on hardware; feedback from Linux testers is welcome.
+
 Windows PowerShell: `.\deploy.ps1`
 
 Linux: `sh deploy.sh`
