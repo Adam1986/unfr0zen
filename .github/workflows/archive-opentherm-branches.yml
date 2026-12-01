@@ -1,0 +1,46 @@
+name: Archive superseded OpenTherm branches
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  archive:
+    if: github.repository == 'Adam1986/unfr0zen' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Preserve reviewed branch tips as tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          # All branches are checked before any tags are created.
+          # Existing tags are never replaced or moved.
+          records=(
+            'backup/opentherm-public-testing-v0.6.0|archive/opentherm-public-testing-v0.6.0|0835979157922bd29c0950c9e57dfe398318393f'
+            'feature/opentherm-support|archive/opentherm-support|236b9e2a6e7e92def937eaae94568b7864ba8391'
+            'feature/opentherm-v060|archive/opentherm-v060|a01bfade5c316ddd8ddf2b8db59f3d5e3c60af30'
+            'fix/opentherm-control-availability|archive/opentherm-control-availability|a770e808b65212c3be6f2fffb73b2e1a68733a3a'
+          )
+          for record in "${records[@]}"; do
+            IFS='|' read -r branch tag expected <<< "$record"
+            actual=$(gh api "repos/$GH_REPO/git/ref/heads/$branch" --jq '.object.sha')
+            test "$actual" = "$expected" || { echo "Branch changed: $branch" >&2; exit 1; }
+            if actual=$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.sha' 2>/dev/null); then
+              test "$actual" = "$expected" || { echo "Archive tag conflict: $tag" >&2; exit 1; }
+            fi
+          done
+          for record in "${records[@]}"; do
+            IFS='|' read -r branch tag expected <<< "$record"
+            if ! gh api "repos/$GH_REPO/git/ref/tags/$tag" >/dev/null 2>&1; then
+              gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$expected" >/dev/null
+            fi
+            actual=$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.sha')
+            test "$actual" = "$expected"
+            echo "Archived $branch as $tag ($actual)"
+          done
+          echo "All four historical tips verified. No branches or releases were deleted."
