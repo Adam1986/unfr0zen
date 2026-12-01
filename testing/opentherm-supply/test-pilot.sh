@@ -72,3 +72,34 @@ ln -s "$tmp/source" "$opt"
 if create_opt_in; then exit 1; fi
 [ -L "$opt" ]
 echo "Opt-in creation and no-overwrite checks passed"
+
+# Test supported public identity and rollback target selection.
+daemon=$tmp/live-daemon
+printf official > "$tmp/official"
+printf public > "$tmp/public"
+official=$(hash "$tmp/official")
+public_r5=$(hash "$tmp/public")
+public_backup=$tmp/public-backup
+mkdir "$public_backup"
+cp "$tmp/official" "$public_backup/nestlocal"
+printf '%s\n' "$official" > "$public_backup/original.sha256"
+printf '%s\n' "$stock_native" > "$public_backup/nlclient.sha256"
+printf '%s\n' "$public_r5" > "$public_backup/test.sha256"
+cp "$tmp/official" "$daemon"
+select_baseline
+[ "$baseline" = "$official" ]
+cp "$tmp/public" "$daemon"
+select_baseline
+[ "$baseline" = "$public_r5" ]
+cp "$tmp/official" "$backup/nestlocal"
+record_restore
+[ "$vb_restore" = "$public_r5" ] && match "$vb_restore_file" "$public_r5"
+printf bad > "$public_backup/test.sha256"
+if select_baseline; then exit 1; fi
+printf unknown > "$daemon"
+if select_baseline; then exit 1; fi
+cp "$tmp/official" "$daemon"
+select_baseline
+record_restore
+[ "$vb_restore" = "$official" ] && match "$vb_restore_file" "$official"
+echo "Verified baseline detection and rollback-target tests passed"

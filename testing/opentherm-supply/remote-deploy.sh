@@ -21,6 +21,9 @@ stock_native=d382a5571fa8d8e83016c7ee3ec7104560ffc4d63f57b041654d16ddfc5db12e
 new_native=659aa48b5a4b1c2a2e0b40f2e4633301c1985282959fe91698ade254c0dc13a1
 new_journal=df64d5919a317ff8a4cdb602f5c2d5a0e559141db6320fac0d16f7a4319b101a
 stock_elf=d28f3e8ec232c4ef122f72ceb1028ddf480a0ad8454677bfc9e818a13cbb7c52
+# Exact public r5 artifact 15461899855.
+public_r5=5d64c7e6b339cd6f623bb2c4e2292f371ebe87a03e0eeeeabb63b695b30f0926
+public_backup=$base/opentherm-public-backup
 hash() { sha256sum "$1" | awk '{print $1}'; }
 regular() { [ -f "$1" ] && [ ! -L "$1" ]; }
 absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
@@ -92,6 +95,56 @@ replace_file() {
         match "$rf_tmp" "$rf_hash" && mv -f "$rf_tmp" "$rf_dst" &&
         match "$rf_dst" "$rf_hash"
 }
+verify_public_backup() {
+    [ -d "$public_backup" ] && [ ! -L "$public_backup" ] || return 1
+    match "$public_backup/nestlocal" "$official" &&
+        regular "$public_backup/original.sha256" &&
+        [ "$(cat "$public_backup/original.sha256")" = "$official" ] &&
+        regular "$public_backup/nlclient.sha256" &&
+        [ "$(cat "$public_backup/nlclient.sha256")" = "$stock_native" ] &&
+        regular "$public_backup/test.sha256" &&
+        [ "$(cat "$public_backup/test.sha256")" = "$public_r5" ]
+}
+select_baseline() {
+    baseline=$(hash "$daemon") || return 1
+    if [ "$baseline" = "$official" ]; then
+        baseline_original=$daemon
+        echo "Detected official Unfr0zen v0.6.1"
+    elif [ "$baseline" = "$public_r5" ]; then
+        verify_public_backup || return 1
+        baseline_original=$public_backup/nestlocal
+        echo "Detected OpenTherm public testing r5; direct upgrade supported"
+    else
+        return 1
+    fi
+}
+select_restore() {
+    vb_restore=$official
+    vb_restore_file=$backup/nestlocal
+    if ! absent "$backup/restore.sha256"; then
+        regular "$backup/restore.sha256" || return 1
+        vb_restore=$(cat "$backup/restore.sha256")
+        case "$vb_restore" in
+            "$official") ;;
+            "$public_r5") vb_restore_file=$backup/public-r5.nestlocal ;;
+            *) return 1 ;;
+        esac
+    fi
+    match "$vb_restore_file" "$vb_restore"
+}
+record_restore() {
+    if [ "$baseline" = "$public_r5" ]; then
+        if absent "$backup/public-r5.nestlocal"; then
+            replace_file "$daemon" "$backup/public-r5.nestlocal" "$public_r5" 755 || return 1
+        else
+            match "$backup/public-r5.nestlocal" "$public_r5" || return 1
+        fi
+    fi
+    rr_tmp=$(mktemp "$backup/restore.XXXXXX") || return 1
+    printf '%s\n' "$baseline" > "$rr_tmp" && mv -f "$rr_tmp" "$backup/restore.sha256" || return 1
+    sync
+    select_restore && [ "$vb_restore" = "$baseline" ]
+}
 verify_backup() {
     [ -d "$backup" ] && [ ! -L "$backup" ] || return 1
     regular "$backup/journal.sha256" && regular "$backup/daemon.sha256" && regular "$backup/test.sha256" || return 1
@@ -103,7 +156,7 @@ verify_backup() {
         match "$backup/nlclient" "$stock_native" &&
         match "$backup/nestlocal" "$vb_d" &&
         match "$backup/nlclient.undo.gz" "$vb_j" &&
-        journal_matches "$backup/nlclient.undo.gz" "$stock_native"
+        journal_matches "$backup/nlclient.undo.gz" "$stock_native" && select_restore
 }
 stop_if_running() {
     sir_service=$1
@@ -164,9 +217,9 @@ restore_original() {
     rm -f "$opt" || return 1
     replace_file "$backup/nlclient" "$native" "$stock_native" 755 &&
     replace_file "$backup/nlclient.undo.gz" "$journal" "$vb_j" 600 &&
-    replace_file "$backup/nestlocal" "$daemon" "$official" 755 || return 1
+    replace_file "$vb_restore_file" "$daemon" "$vb_restore" 755 || return 1
     sync
-    match "$native" "$stock_native" && match "$daemon" "$official" &&
+    match "$native" "$stock_native" && match "$daemon" "$vb_restore" &&
         match "$journal" "$vb_j" && absent "$opt"
 }
 # Monit actions are asynchronous and serialized globally.
@@ -281,7 +334,7 @@ cleanup() {
                 restore_sleep || true
                 exit 1
             fi
-            echo "Official files restored and verified on disk; normal reboot required for process verification." >&2
+            echo "Previous baseline files restored and verified on disk; normal reboot required for process verification." >&2
         else
             echo "No binary replacements made; normal reboot required after service stop." >&2
         fi
@@ -290,7 +343,7 @@ cleanup() {
             restore_sleep || true
             exit 1
         fi
-        echo "Recovery reboot scheduled; verify official operation after boot. Lock retained for review." >&2
+        echo "Recovery reboot scheduled; verify restored baseline after boot. Lock retained for review." >&2
         exit "$rc"
     fi
     restore_sleep || rc=1
@@ -366,9 +419,10 @@ case "$operation" in
 install)
     absent /var/run/unfr0zen-screen.attempt || die "screen startup guard present"
     valid_hash "$expected" && valid_hash "$original_journal" || die "invalid transfer hashes"
-    match "$native" "$stock_native" && match "$daemon" "$official" &&
+    match "$native" "$stock_native" &&
         match "$journal" "$original_journal" && journal_matches "$journal" "$stock_native" ||
-        die "requires exact reviewed native baseline and official daemon; rollback standard test first"
+        die "requires exact reviewed native baseline and matching journal"
+    select_baseline || die "unsupported daemon or missing verified public-test backup; restore official first"
     if ! absent "$opt"; then
         legacy_opt_valid || die "unrecognised or unsafe existing opt-in; review manually"
         echo "Legacy opt-in found on official baseline; will archive it after verified backup and service stop."
@@ -382,9 +436,9 @@ install)
     ;;
 rollback)
     verify_backup || die "verified supply rollback backup not found"
-    if match "$native" "$stock_native" && match "$daemon" "$official" &&
+    if match "$native" "$stock_native" && match "$daemon" "$vb_restore" &&
         match "$journal" "$vb_j" && absent "$opt"; then
-        healthy_pair "$stock_native" "$official" || die "official software not healthy"
+        healthy_pair "$stock_native" "$vb_restore" || die "restored software not healthy"
         echo "Already rolled back; no changes required"
         exit 0
     fi
@@ -398,11 +452,11 @@ sleep_restore=1
 stop_service nlsleepd || die "sleep did not stop"
 case "$operation" in
 install)
-    healthy_pair "$stock_native" "$official" || die "baseline services not healthy"
+    healthy_pair "$stock_native" "$baseline" || die "baseline services not healthy"
     case "$archive_bytes" in ''|*[!0-9]*) die "invalid archive length";; esac
     [ "$archive_bytes" -gt 0 ] && [ "$archive_bytes" -le 67108864 ] || die "invalid archive size"
     scratch_free=$(df -k "$base" | awk 'NR==2 {print $4}')
-    [ "$scratch_free" -ge "$(( (2*archive_bytes+1023)/1024 + 5120 ))" ] || die "insufficient scratch space for staging and backup"
+    [ "$scratch_free" -ge "$(( (2*archive_bytes+1023)/1024 + 5120 + 8192 ))" ] || die "insufficient scratch space for staging and backup"
     stage=$(mktemp -d "$base/opentherm-supply-stage.XXXXXX")
     # Archive is built locally from three fixed files, never extracted into /.
     cat > "$stage/input.tar"
@@ -421,7 +475,7 @@ install)
     if absent "$backup"; then
         mkdir "$stage/backup"
         cp -p "$native" "$stage/backup/nlclient"
-        cp -p "$daemon" "$stage/backup/nestlocal"
+        cp -p "$baseline_original" "$stage/backup/nestlocal"
         cp -p "$journal" "$stage/backup/nlclient.undo.gz"
         printf '%s\n' "$original_journal" > "$stage/backup/journal.sha256"
         printf '%s\n' "$official" > "$stage/backup/daemon.sha256"
@@ -450,8 +504,11 @@ stop_if_running nlclient || die "native client did not stop"
 no_pending || die "native transaction appeared; nothing replaced"
 case "$operation" in
 install)
-    match "$native" "$stock_native" && match "$daemon" "$official" &&
+    match "$native" "$stock_native" && match "$daemon" "$baseline" &&
         match "$journal" "$original_journal" || die "baseline changed during preparation"
+    if [ "$baseline" = "$public_r5" ]; then verify_public_backup || die "public backup changed"; fi
+    record_restore || die "could not record previous verified daemon"
+    verify_backup && [ "$vb_restore" = "$baseline" ] || die "rollback target verification failed"
     archive_legacy_opt || die "could not safely archive existing opt-in"
     absent "$opt" || die "opt-in unexpectedly present"
     mutating=1
@@ -459,11 +516,13 @@ install)
     replace_file "$stage/files/nlclient.undo.gz" "$journal" "$new_journal" 600 || die "journal replacement failed"
     replace_file "$stage/files/nestlocal-armv7" "$daemon" "$expected" 755 || die "daemon replacement failed"
     sync
-    # No opt-in on the first boot. Prove a cold start of the candidate
-    # before a later, separately confirmed write-enablement step.
+    # Runtime readiness guards still gate all native writes.
     match "$native" "$new_native" && match "$daemon" "$expected" &&
         match "$journal" "$new_journal" && absent "$opt" || die "installed file verification failed"
-    echo "Managed files verified on disk; writes remain disabled until postboot validation."
+    no_pending || die "unexpected pending command"
+    create_opt_in || die "could not create write opt-in"
+    sync
+    echo "Managed files and opt-in verified; writes require native readiness after startup."
     ;;
 rollback)
     mutating=1

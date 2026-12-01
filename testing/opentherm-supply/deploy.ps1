@@ -18,7 +18,7 @@ function Check-Hash([string]$Path,[string]$Expected) {
 # Retrieve only regular native files in a read-only SSH session. Use binary
 # streams (Windows PowerShell 5.1 redirection would corrupt the archive).
 function Get-CurrentNative([string]$Ip,[string]$Destination) {
-    $command = 'set -eu; n=/nestlabs/sbin/nlclient; j=/etc/unfr0zen/nlclient.undo.gz; [ "$(id -u)" = 0 ]; [ "$(uname -m)" = armv7l ]; [ -e /sys/bus/platform/devices/0.sensor-mcu-gpios/detect#/value ]; case "$(cat /etc/unfr0zen/version)" in "unfr0zen v0.6.1"|"unfr0zen 0.6.1"|v0.6.1|0.6.1) ;; *) echo "Official v0.6.1 required" >&2; exit 1;; esac; for f in "$n" "$j"; do [ -f "$f" ] && [ ! -L "$f" ]; done; [ "$(sha256sum "$n" | awk ''{print $1}'')" = d382a5571fa8d8e83016c7ee3ec7104560ffc4d63f57b041654d16ddfc5db12e ] || { echo "Unsupported native image" >&2; exit 1; }; d=/media/scratch/.unfr0zen; [ "$(sha256sum "$d/bin/nestlocal" | awk ''{print $1}'')" = "$(awk ''$2=="bin/nestlocal" {print $1}'' "$d/manifest")" ] || { echo "Restore official daemon first" >&2; exit 1; }; tar -cf - -C / nestlabs/sbin/nlclient etc/unfr0zen/nlclient.undo.gz'
+    $command = 'set -eu; n=/nestlabs/sbin/nlclient; j=/etc/unfr0zen/nlclient.undo.gz; [ "$(id -u)" = 0 ]; [ "$(uname -m)" = armv7l ]; [ -e /sys/bus/platform/devices/0.sensor-mcu-gpios/detect#/value ]; case "$(cat /etc/unfr0zen/version)" in "unfr0zen v0.6.1"|"unfr0zen 0.6.1"|v0.6.1|0.6.1) ;; *) echo "Official v0.6.1 required" >&2; exit 1;; esac; for f in "$n" "$j"; do [ -f "$f" ] && [ ! -L "$f" ]; done; [ "$(sha256sum "$n" | awk ''{print $1}'')" = d382a5571fa8d8e83016c7ee3ec7104560ffc4d63f57b041654d16ddfc5db12e ] || { echo "Unsupported native image" >&2; exit 1; }; d=/media/scratch/.unfr0zen; h=$(sha256sum "$d/bin/nestlocal" | awk ''{print $1}''); official=$(awk ''$2=="bin/nestlocal" {print $1}'' "$d/manifest"); case "$h" in "$official"|5d64c7e6b339cd6f623bb2c4e2292f371ebe87a03e0eeeeabb63b695b30f0926) ;; *) echo "Unsupported daemon baseline" >&2; exit 1;; esac; tar -cf - -C / nestlabs/sbin/nlclient etc/unfr0zen/nlclient.undo.gz'
     $archive = Join-Path $Destination 'native.tar'
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = (Get-Command ssh.exe -ErrorAction Stop).Source
@@ -58,7 +58,7 @@ $archiveBytes=0; $expected='0'*64; $originalJournal='0'*64; $staging=$null
 $operation=if ($Rollback) {'rollback'} elseif ($Verify) {'verify'} elseif ($Enable) {'enable'} else {'install'}
 if ($operation -eq 'install') {
     Write-Host 'Pilot only: official Unfr0zen v0.6.1, reviewed 6.4-8 native image, OpenTherm, MQTT for write control.'
-    Write-Host 'Restore the standard OpenTherm test to official v0.6.1 first. Disable any automations that could change supply temperature.'
+    Write-Host 'Official v0.6.1 or reviewed OpenTherm public testing r5 supported directly. Disable supply-temperature automations first.'
     if ((Read-Host 'Type BACKUP to confirm a verified NAND backup of THIS thermostat and physical recovery access') -cne 'BACKUP') { return }
     $patch=Join-Path $dir 'nlclient-6.4-8.patch.gz'
     Check-Hash $patch 'df64d5919a317ff8a4cdb602f5c2d5a0e559141db6320fac0d16f7a4319b101a'
@@ -102,7 +102,7 @@ try {
     $info.RedirectStandardInput=$true
     if ($Verify) { Write-Host 'Read-only postboot checks. No services stopped or files changed.' }
     elseif ($Enable) { Write-Host 'Checking the installed pilot before creating the write opt-in and rebooting. No binaries will be replaced.' }
-    else { Write-Host 'A successful operation reboots the thermostat. Initial installation leaves writes disabled.' }
+    else { Write-Host 'A successful operation reboots the thermostat. Installation enables guarded supply control without changing the temperature.' }
     Write-Host 'Wake the Nest now and authenticate promptly.'
     [void](Read-Host 'Press Enter when awake')
     $p=[Diagnostics.Process]::Start($info)

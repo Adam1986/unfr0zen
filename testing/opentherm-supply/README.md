@@ -67,7 +67,7 @@ than a complete executable; review it before packaging.
 ## Physical pilot (Windows only, not a public release)
 
 After the script-only verification, use the separately built ARMv7 pilot artifact.
-First roll back the standard public testing daemon to official v0.6.1. Disable
+Official v0.6.1 and the exact public OpenTherm r5 daemon are supported directly, provided its original official backup is intact. Disable
 supply-temperature automations and ensure the thermostat and normal heating
 are locally accessible. The installer uses the native Pro Setup setting range
 of 1–100°C without prompting; this is not a recommended boiler operating range.
@@ -81,7 +81,7 @@ read-only preparation, then deployment after explicit confirmation. It does
 not distribute a native executable. The daemon and locally generated candidate
 are transferred together. It backs up the official daemon, native executable and
 journal on scratch before replacing files, uses verified same-filesystem renames,
-and reboots after verification. Rollback.ps1 restores all three original files
+and reboots after verification. Rollback.ps1 restores all three previous files (official or public r5)
 and removes the opt-in, then reboots. It does NOT restore a maximum supply
 setting that was deliberately changed during testing. Review and restore the
 setting via physical Pro Setup if necessary. Do not run the standard daemon-only
@@ -90,7 +90,7 @@ operation may leave a recovery lock and backup: do not delete it blindly.
 Power-loss atomicity across multiple files is not guaranteed; keep NAND recovery
 available. Do not publish publicly until end-to-end physical testing passes.
 
-The initial pilot verifies all three installed files, re-enables Monit monitoring, and requests a normal reboot. It deliberately does not create the write opt-in. After boot, confirm the physical thermostat works and run `verify.ps1` for read-only checks of the running executables, sleep service and fresh mode-4 worker heartbeat. After successful verification, with the thermostat physically accessible and supply-temperature automations disabled, run `enable.ps1`. This rechecks the installed and running images, original backup, heartbeat, screen guard, OpenTherm settings and unresolved-command state before atomically creating the 1–100°C opt-in and scheduling a normal reboot. No binaries are replaced or temperature commands sent. `verify.ps1` supports both read-only and enabled states. Rollback verifies restored files on disk and requests a normal reboot, rather than claiming process health while sleep is stopped. The original and managed native checksums both refer to the same reviewed diagnostic schema.
+The installer verifies all three installed files, creates the 1–100°C opt-in and requests one normal reboot. Runtime readiness guards prevent native writes without valid state and a fresh worker heartbeat. No temperature command is sent. After boot, confirm physical operation; `verify.ps1` is optional. `enable.ps1` is only for earlier read-only pilots. Rollback restores the prior daemon, original native and journal, removes the opt-in and reboots. The standard public testing backup is left untouched; after rolling back to r5, its own rollback remains available. Unknown daemon versions and native profiles are refused.
 
 The full pilot ZIP must include `nlclient-6.4-8.patch.gz`, `native-journal.ps1`
 and `apply-patch.ps1` beside deploy.ps1. The GitHub CI base artifact includes the
@@ -100,4 +100,4 @@ an unbundled artifact as a complete installer. No custom Windows exe is required
 
 On the verified official baseline, a valid old root-only opt-in marker from previous experiments is archived in the verified pilot backup after services stop. Unknown marker formats, symlinks and unresolved commands still cause refusal. The archived marker is not re-enabled by rollback. Installation never changes the configured maximum supply temperature.
 
-Failed swaps capture local startup diagnostics before recovery. If a recovery reboot is requested, its lock is retained until the official files and running processes have been independently verified. Do not delete an active lock or clear the native screen guard. Only enable writes through the guarded enablement step after normal boot verification.
+Failed swaps capture local startup diagnostics before recovery. If a recovery reboot is requested, its lock is retained until the official files and running processes have been independently verified. Do not delete an active lock or clear the native screen guard. Supply writes remain subject to runtime readiness.
