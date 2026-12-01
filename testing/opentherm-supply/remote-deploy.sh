@@ -84,9 +84,31 @@ verify_backup() {
         match "$backup/nlclient.undo.gz" "$vb_j" &&
         journal_matches "$backup/nlclient.undo.gz" "$stock_native"
 }
+stop_if_running() {
+    sir_service=$1
+    if monit summary | grep -q "Process '$sir_service' *Not monitored" &&
+        ! pidof "$sir_service" >/dev/null 2>&1; then return 0; fi
+    stop_service "$sir_service"
+}
+# Mode-4 heartbeat is 4 little-endian u32s: magic, pid, time, mode.
+worker_ready() {
+    wr_attempt=0
+    while [ "$wr_attempt" -lt 45 ]; do
+        if regular "$run/ot-supply.ready"; then
+            set -- $(od -An -tu4 -v "$run/ot-supply.ready")
+            if [ "$#" -eq 4 ] && [ "$1" = 827479127 ] && [ "$4" = 4 ] &&
+                [ "$2" = "$(pidof nlclient)" ]; then
+                wr_now=$(date +%s)
+                if [ "$3" -le "$wr_now" ] && [ "$((wr_now-$3))" -le 6 ]; then return 0; fi
+            fi
+        fi
+        wr_attempt=$((wr_attempt+1)); sleep 2
+    done
+    return 1
+}
 restore_original() {
     verify_backup || return 1
-    stop_service nestlocal && stop_service nlclient || return 1
+    stop_if_running nestlocal && stop_if_running nlclient || return 1
     # Do not erase an unresolved native command, even in recovery.
     no_pending || return 1
     for f in "$native" "$daemon" "$journal"; do
@@ -221,9 +243,9 @@ case "$operation" in install|rollback) ;; *) die "unknown operation";; esac
 mkdir -m 700 "$lock" || die "deployment or recovery lock exists; investigate before retrying"
 locked=1
 no_pending || die "unresolved supply command; preserve runtime evidence and review locally"
-absent /var/run/unfr0zen-screen.attempt || die "screen startup guard present"
 case "$operation" in
 install)
+    absent /var/run/unfr0zen-screen.attempt || die "screen startup guard present"
     valid_hash "$expected" && valid_hash "$original_journal" || die "invalid transfer hashes"
     match "$native" "$stock_native" && match "$daemon" "$official" &&
         match "$journal" "$original_journal" && journal_matches "$journal" "$stock_native" ||
@@ -247,7 +269,7 @@ rollback)
         exit 0
     fi
     match "$native" "$new_native" && match "$journal" "$new_journal" &&
-        match "$daemon" "$vb_test" && regular "$opt" ||
+        match "$daemon" "$vb_test" && { regular "$opt" || absent "$opt"; } ||
         die "not the recorded managed installation; use local recovery"
     ;;
 esac
@@ -257,9 +279,14 @@ stop_service nlsleepd || die "sleep did not stop"
 case "$operation" in
 install)
     healthy_pair "$stock_native" "$official" || die "baseline services not healthy"
+    case "$archive_bytes" in ''|*[!0-9]*) die "invalid archive length";; esac
+    [ "$archive_bytes" -gt 0 ] && [ "$archive_bytes" -le 67108864 ] || die "invalid archive size"
+    scratch_free=$(df -k "$base" | awk 'NR==2 {print $4}')
+    [ "$scratch_free" -ge "$(( (2*archive_bytes+1023)/1024 + 5120 ))" ] || die "insufficient scratch space for staging and backup"
     stage=$(mktemp -d "$base/opentherm-supply-stage.XXXXXX")
     # Archive is built locally from three fixed files, never extracted into /.
     cat > "$stage/input.tar"
+    [ "$(wc -c < "$stage/input.tar")" -eq "$archive_bytes" ] || die "transfer size mismatch"
     [ "$(tar -tf "$stage/input.tar")" = "$(printf 'nlclient.candidate\nnlclient.undo.gz\nnestlocal-armv7')" ] || die "unexpected archive members"
     mkdir "$stage/files"
     tar -xf "$stage/input.tar" -C "$stage/files"
@@ -292,13 +319,14 @@ install)
     verify_backup || die "backup validation failed"
     ;;
 rollback)
-    healthy_pair "$new_native" "$vb_test" || die "managed services not healthy"
+    # A broken managed startup must not prevent restoring verified originals.
+    echo "Restoring verified baseline, even if managed services are unhealthy."
     ;;
 esac
 stopping=1
-stop_service nestlocal || die "daemon did not stop"
+stop_if_running nestlocal || die "daemon did not stop"
 no_pending || die "command arrived before stop; nothing replaced"
-stop_service nlclient || die "native client did not stop"
+stop_if_running nlclient || die "native client did not stop"
 no_pending || die "native transaction appeared; nothing replaced"
 case "$operation" in
 install)
@@ -308,13 +336,18 @@ install)
     replace_file "$stage/files/nlclient.candidate" "$native" "$new_native" 755 || die "native replacement failed"
     replace_file "$stage/files/nlclient.undo.gz" "$journal" "$new_journal" 600 || die "journal replacement failed"
     replace_file "$stage/files/nestlocal-armv7" "$daemon" "$expected" 755 || die "daemon replacement failed"
-    # Explicit local opt-in, created only after all three file hashes match.
+    sync
+    # Start the candidate without the opt-in: no supply commands are accepted
+    # before verification. SupplyControl loads the marker only at daemon startup.
+    monit_action start nestlocal && monit_action start nlclient || die "could not start managed services"
+    healthy_pair "$new_native" "$expected" || die "managed services failed health check"
+    worker_ready || die "managed worker heartbeat not verified"
+    match "$journal" "$new_journal" || die "journal changed"
+    absent "$opt" || die "unexpected opt-in marker"
     printf '%s %s\n' "$min" "$max" > "$opt"
     chmod 600 "$opt"
     sync
-    monit_action start nestlocal && monit_action start nlclient || die "could not start managed services"
-    healthy_pair "$new_native" "$expected" || die "managed services failed health check"
-    match "$journal" "$new_journal" || die "journal changed"
+    echo "Managed worker verified; write control becomes available after reboot."
     ;;
 rollback)
     mutating=1

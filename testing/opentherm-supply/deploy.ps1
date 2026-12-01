@@ -14,7 +14,7 @@ function Check-Hash([string]$Path,[string]$Expected) {
     if ($Expected -cnotmatch '^[a-f0-9]{64}$' -or
         (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Expected) { throw "Checksum mismatch: $Path" }
 }
-$expected='0'*64; $originalJournal='0'*64; $min=0; $max=0; $staging=$null
+$archiveBytes=0; $expected='0'*64; $originalJournal='0'*64; $min=0; $max=0; $staging=$null
 $operation=if ($Rollback) {'rollback'} else {'install'}
 if (!$Rollback) {
     Write-Host 'Pilot only: official Unfr0zen v0.6.1, reviewed 6.4-8 native image, OpenTherm, MQTT for write control.'
@@ -50,8 +50,9 @@ try {
         $archive=Join-Path $staging 'input.tar'
         & (Get-Command tar.exe).Source -cf $archive -C $staging nlclient.candidate nlclient.undo.gz nestlocal-armv7
         if ($LASTEXITCODE -ne 0) { throw 'Could not prepare transfer archive' }
+        $archiveBytes=(Get-Item -LiteralPath $archive).Length
     }
-    $remote="operation=$operation; expected=$expected; original_journal=$originalJournal; min=$min; max=$max" + [char]10 +
+    $remote="operation=$operation; expected=$expected; original_journal=$originalJournal; min=$min; max=$max; archive_bytes=$archiveBytes" + [char]10 +
         ([IO.File]::ReadAllText((Join-Path $dir 'remote-deploy.sh')).Replace([string][char]13,''))
     $info=New-Object Diagnostics.ProcessStartInfo
     $info.FileName=(Get-Command ssh.exe).Source

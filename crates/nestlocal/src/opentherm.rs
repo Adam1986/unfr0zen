@@ -368,8 +368,14 @@ impl Schemas {
 fn known_native() -> bool {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
-    File::open("/nestlabs/sbin/nlclient").and_then(|mut f| std::io::copy(&mut f, &mut hash)).is_ok()
-        && hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>() == KNOWN_NATIVE_SHA256
+    if File::open("/nestlabs/sbin/nlclient").and_then(|mut f| std::io::copy(&mut f, &mut hash)).is_err() {
+        return false;
+    }
+    let digest = hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    // This managed screen was linked against the same reviewed stock 6.4-8.
+    // No changes to the native diagnostic event layout.
+    digest == KNOWN_NATIVE_SHA256 ||
+        digest == "659aa48b5a4b1c2a2e0b40f2e4633301c1985282959fe91698ade254c0dc13a1"
 }
 
 // Split a line without splitting a quoted string (e.g. ControllerName).

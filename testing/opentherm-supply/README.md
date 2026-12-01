@@ -85,3 +85,5 @@ rollback script while this native experiment is installed. A failed/interrupted
 operation may leave a recovery lock and backup: do not delete it blindly.
 Power-loss atomicity across multiple files is not guaranteed; keep NAND recovery
 available. Do not publish publicly until end-to-end physical testing passes.
+
+The installer verifies both running executables and a fresh mode-4 worker heartbeat before creating the opt-in. The daemon initially starts without write permission; the opt-in is loaded on normal reboot. Rollback can restore exact recorded binaries even if managed startup is unhealthy, provided no unresolved command is present and the services can be stopped. The original and managed native checksums both refer to the same reviewed diagnostic schema.
