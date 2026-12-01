@@ -76,7 +76,8 @@ fn save_capabilities(path: &Path, bits: u8) -> std::io::Result<()> {
     result
 }
 
-pub const NUMBERS: [(&str, &str, &str, &str); 6] = [
+pub const NUMBERS: [(&str, &str, &str, &str); 7] = [
+    ("opentherm_max_supply_temperature", "Pro Setup Maximum Supply Temperature", "°C", "temperature"),
     ("opentherm_requested_flow_temperature", "Requested Supply Temperature", "°C", "temperature"),
     ("opentherm_flow_temperature", "Boiler Flow Temperature", "°C", "temperature"),
     ("opentherm_return_temperature", "Boiler Return Temperature", "°C", "temperature"),
@@ -146,9 +147,47 @@ fn empty_state() -> Fields {
         .map(|k| (k.into(), Value::Null)).collect()
 }
 
+// A transaction-correlated native getter observation, not an optimistic
+// command echo. Keep the generation and measurement time so a later
+// physical setting event or nlclient restart can supersede it.
+#[derive(Clone, Copy)]
+struct NativeSupply {
+    generation: crate::opentherm_supply::Generation,
+    timestamp: i64,
+    degrees: u32,
+}
+
+#[derive(Default)]
+struct View {
+    fields: Fields,
+    supply_event_at: Option<i64>,
+    native_supply: Option<NativeSupply>,
+}
+impl View {
+    fn shown(&self, generation: Option<crate::opentherm_supply::Generation>, now: i64) -> Fields {
+        let mut fields = self.fields.clone();
+        if let Some(native) = self.native_supply.filter(|n|
+            Some(n.generation) == generation && n.timestamp <= now
+            && self.supply_event_at.is_none_or(|event| event <= n.timestamp)) {
+            fields.insert("opentherm_max_supply_temperature".into(), num(native.degrees as f64));
+        }
+        fields
+    }
+
+    fn update(&mut self, next: Fields, event_at: Option<i64>, opentherm: bool) -> bool {
+        let changed = self.fields != next || self.supply_event_at != event_at;
+        self.fields = next;
+        self.supply_event_at = event_at;
+        if !opentherm || self.native_supply.is_some_and(|native| event_at.is_some_and(|event| event > native.timestamp)) {
+            self.native_supply = None;
+        }
+        changed
+    }
+}
+
 #[derive(Default)]
 pub struct Watch {
-    shown: Mutex<Fields>,
+    shown: Mutex<View>,
     capabilities: AtomicU8,
     discovery_ready: AtomicBool,
     cleanup_done: AtomicBool,
@@ -166,7 +205,9 @@ impl Watch {
 
     pub fn shown(&self) -> Fields {
         let mut fields = empty_state();
-        fields.extend(self.shown.lock().unwrap().clone());
+        let view = self.shown.lock().unwrap();
+        let generation = view.native_supply.and_then(|_| crate::opentherm_supply::current_generation());
+        fields.extend(view.shown(generation, chrono::Utc::now().timestamp()));
         fields
     }
 
@@ -184,11 +225,17 @@ impl Watch {
     pub(crate) fn cleanup_done(&self) -> bool { self.cleanup_done.load(Ordering::Relaxed) }
     pub(crate) fn mark_cleanup_done(&self) { self.cleanup_done.store(true, Ordering::Relaxed); }
 
-    fn update(&self, next: Fields) -> bool {
-        let mut old = self.shown.lock().unwrap();
-        if *old == next { return false; }
-        *old = next;
-        true
+    pub(crate) fn record_native_supply(&self, generation: crate::opentherm_supply::Generation,
+                                       timestamp: i64, degrees: u32) {
+        let mut view = self.shown.lock().unwrap();
+        if !(1..=100).contains(&degrees) { return; }
+        if view.supply_event_at.is_some_and(|event| event > timestamp) { return; }
+        if view.native_supply.is_some_and(|old| old.generation == generation && old.timestamp > timestamp) { return; }
+        view.native_supply = Some(NativeSupply { generation, timestamp, degrees });
+    }
+
+    fn update(&self, next: Fields, event_at: Option<i64>, opentherm: bool) -> bool {
+        self.shown.lock().unwrap().update(next, event_at, opentherm)
     }
 }
 
@@ -201,6 +248,7 @@ struct Sample {
 #[derive(Default)]
 struct Samples {
     schemas: Schemas,
+    supply_setting: Option<(i64, Value)>,
     diagnostics: Option<Sample>,
     control: Option<Sample>,
     capabilities: u8,
@@ -404,12 +452,65 @@ fn parse(line: &str, schemas: &Schemas) -> Option<(bool, Sample)> {
     Some((diag, Sample { timestamp: t, values }))
 }
 
+// The native Pro Setup setter records this event with one decimal Celsius
+// value. Unlike a requested supply temperature, this is the configured limit.
+fn supply_setting_event(line: &str) -> Option<(i64, Value)> {
+    let mut words = line.split_whitespace();
+    let logged = words.next()?;
+    if words.next()? != "BoilerSupplySetTemp" { return None; }
+    let t = chrono::NaiveDateTime::parse_from_str(logged, "%Y-%m-%dT%H:%M:%S").ok()?.and_utc().timestamp();
+    let v = words.next()?.parse::<f64>().ok()?;
+    if words.next().is_some() || !(0.0 < v && v <= 100.0) { return None; }
+    Some((t, num((v * 1000.0).round() / 1000.0)))
+}
+
+// Reject saved events from before the current nlclient process. The proc
+// start time is field 22, in clock ticks since boot (not wall-clock time).
+fn process_start(stat: &str, boot: i64, ticks: i64) -> Option<i64> {
+    if boot <= 0 || ticks <= 0 { return None; }
+    let start = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse::<i64>().ok()?;
+    if start < 0 { return None; }
+    // Round up to avoid attributing a preceding process's same-second event.
+    boot.checked_add(start.checked_add(ticks - 1)? / ticks)
+}
+
+fn nlclient_start() -> Option<i64> {
+    let boot = std::fs::read_to_string("/proc/stat").ok()?.lines()
+        .find_map(|l| l.strip_prefix("btime ")?.trim().parse::<i64>().ok())?;
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as i64;
+    let mut started = None;
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        if entry.file_name().to_string_lossy().parse::<u32>().is_err() { continue; }
+        let proc = entry.path();
+        if std::fs::read_link(proc.join("exe")).ok().as_deref() != Some(Path::new("/nestlabs/sbin/nlclient")) { continue; }
+        let stat = std::fs::read_to_string(proc.join("stat")).ok()?;
+        let candidate = process_start(&stat, boot, ticks)?;
+        if started.is_some() { return None; }
+        started = Some(candidate);
+    }
+    started
+}
+
 impl Samples {
     fn new(known: bool) -> Self {
         Self { schemas: if known { Schemas::known() } else { Schemas::default() }, ..Self::default() }
     }
 
+    fn supply_maximum(&self, now: i64, started: Option<i64>, saved: Value) -> Value {
+        match (&self.supply_setting, started) {
+            (Some((t, v)), Some(start)) if *t >= start && *t <= now => v.clone(),
+            _ => saved,
+        }
+    }
+
     fn line(&mut self, line: &str, now: i64) {
+        if let Some((t, v)) = supply_setting_event(line) {
+            if t <= now.saturating_add(FUTURE_TOLERANCE)
+                && self.supply_setting.as_ref().is_none_or(|(old, _)| t >= *old || *old > now.saturating_add(FUTURE_TOLERANCE)) {
+                self.supply_setting = Some((t, v));
+            }
+            return;
+        }
         if let Some((_, event, payload)) = event_parts(line) {
             let diag = match event {
                 "%RemoteModulatingBoilerDiag" => Some(true),
@@ -458,6 +559,14 @@ impl Samples {
         }
         state
     }
+}
+
+fn maximum(settings: &[u8]) -> Value {
+    crate::nlsettings::value(settings, "supplytemp")
+        .and_then(|v| std::str::from_utf8(v).ok())
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|v| *v > 0 && *v <= 100 * 65536)
+        .map_or(Value::Null, |v| num(v as f64 / 65536.0))
 }
 
 struct Reader {
@@ -537,7 +646,14 @@ pub fn watch(state: Arc<Watch>, path: PathBuf, settings: PathBuf, changed: impl 
                         }
                     }
                 }
-                let updated = state.update(samples.shown(now));
+                let started = nlclient_start();
+                let limit = samples.supply_maximum(now, started, maximum(&config));
+                let event_at = samples.supply_setting.as_ref()
+                    .filter(|(t, _)| started.is_some_and(|start| *t >= start && *t <= now))
+                    .map(|(t, _)| *t);
+                let mut next = samples.shown(now);
+                next.insert("opentherm_max_supply_temperature".into(), limit);
+                let updated = state.update(next, event_at, true);
                 if updated || capabilities_new || ready_new { changed(); state.notify(); }
             } else {
                 reader = None;
@@ -557,7 +673,7 @@ pub fn watch(state: Arc<Watch>, path: PathBuf, settings: PathBuf, changed: impl 
                         }
                     }
                 }
-                if state.update(empty_state()) || caps_changed { changed(); state.notify(); }
+                if state.update(empty_state(), None, false) || caps_changed { changed(); state.notify(); }
             }
             std::thread::sleep(POLL);
         }
@@ -787,6 +903,25 @@ mod tests {
         Reader::open(&path).unwrap().read(&mut samples, T+1).unwrap();
         assert_eq!(samples.shown(T+1)["opentherm_modulation"], json!(44));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn opentherm_supply_readback_precedence() {
+        let g = crate::opentherm_supply::Generation { pid: 12, start_ticks: 34 };
+        let mut view = View::default();
+        let mut saved = Fields::new();
+        saved.insert("opentherm_max_supply_temperature".into(), json!(55));
+        view.update(saved.clone(), None, true);
+        view.native_supply = Some(NativeSupply { generation:g, timestamp:T, degrees:50 });
+        assert_eq!(view.shown(Some(g), T)["opentherm_max_supply_temperature"], json!(50));
+        assert_eq!(view.shown(None, T)["opentherm_max_supply_temperature"], json!(55));
+        view.update(saved, Some(T+1), true);
+        assert_eq!(view.shown(Some(g), T+1)["opentherm_max_supply_temperature"], json!(55));
+        assert!(view.native_supply.is_none());
+        let mut samples = Samples::new(true);
+        samples.line("2026-01-01T00:00:00 BoilerSupplySetTemp 50.000", T);
+        assert_eq!(samples.supply_maximum(T, Some(T-1), json!(55)), json!(50));
+        assert_eq!(samples.supply_maximum(T, Some(T+1), json!(55)), json!(55));
     }
 
     #[test]

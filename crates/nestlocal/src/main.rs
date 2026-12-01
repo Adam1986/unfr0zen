@@ -30,6 +30,7 @@ mod network;
 mod nlsettings;
 mod occupancy;
 mod opentherm;
+mod opentherm_supply;
 mod package;
 mod power;
 mod schedule;
@@ -55,6 +56,50 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 /// What nestlocal.init waits for before it starts nlclient: the BLE chip's
 /// stand-in is in place, where one is needed.
 const NLCLIENT_MAY_START: &str = "nlclient-may-start";
+
+/// Matter's BLE has the chip and nlclient's own BLE is off: nlclient still
+/// loads firmware into the chip as it starts, so it must find the stand-in.
+#[cfg(target_os = "linux")]
+fn matter_takes_ble(config: &flags::Config) -> bool {
+    config.matter && sensor::port::stock_ble_off().unwrap_or(false)
+}
+
+/// rustls's cryptography: ring, for the server and the broker alike.
+pub fn install_crypto() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+/// The hostname, which the unit sets to its serial.
+fn hostname() -> std::io::Result<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most buf.len() bytes into buf.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    Ok(String::from_utf8_lossy(&buf[..len]).into_owned())
+}
+
+/// Prepare the ephemeral settings UI directory before any consumer (notably
+/// managed OpenTherm supply control) validates it. /var/run is recreated at
+/// boot and the init scripts use a permissive umask, so create_dir_all alone
+/// is not sufficient.
+fn prepare_settings_runtime() -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let dir = std::path::Path::new(settings_ui::DIR);
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+
+    let metadata = std::fs::symlink_metadata(dir)?;
+    if !metadata.is_dir() || metadata.uid() != 0 || metadata.mode() & 0o777 != 0o700 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "runtime directory must be a root-owned 0700 directory",
+        ));
+    }
+    Ok(())
+}
 
 /// Matter's BLE has the chip and nlclient's own BLE is off: nlclient still
 /// loads firmware into the chip as it starts, so it must find the stand-in.
@@ -273,7 +318,7 @@ async fn run(config: flags::Config) {
     }
     // nestlocal.init holds nlclient back until here; its first commit takes
     // the screen timeout and brightness.
-    if std::fs::create_dir_all(settings_ui::DIR).is_ok() {
+    if prepare_settings_runtime().is_ok() {
         screen::republish(&store, &config.serial);
         brightness::republish(&store, &config.serial);
         let _ = std::fs::write(std::path::Path::new(settings_ui::DIR).join(NLCLIENT_MAY_START), b"");

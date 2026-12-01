@@ -25,6 +25,14 @@ jobs:
           rustup default stable
       - name: Native managed handoff tests
         run: sh platform/common/nlclient/tests/test-ot-handoff.sh
+      - name: Test managed Rust producer and current integrations
+        run: |
+          cargo test --locked -p nestlocal --bin nestlocal opentherm
+          cargo test --locked -p nestlocal --bin nestlocal supply_temperature_commands_fail_closed
+          cargo test --locked -p nestlocal --bin nestlocal mqtt::tests
+          cargo test --locked -p nestlocal --bin nestlocal true_radiant
+          cargo test --locked -p nestlocal --bin nestlocal zigbee::
+          cargo test --locked -p nestlocal --bin nestlocal matter::
       - name: Build verified native patch tool and screen objects
         run: |
           cargo test --locked -p unfr0zen-core --lib nlclient::tests

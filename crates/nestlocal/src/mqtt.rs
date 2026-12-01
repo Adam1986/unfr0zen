@@ -44,6 +44,9 @@ pub trait Handler: Send + Sync + 'static {
     fn connected(&self);
     /// A message on a subscribed topic.
     fn message(&self, topic: &str, payload: &[u8]);
+    fn message_with_retain(&self, topic: &str, payload: &[u8], _retained: bool) {
+        self.message(topic, payload);
+    }
 }
 
 /// A broker URL: tcp:// or mqtt:// in the clear, ssl://, tls:// or
@@ -370,7 +373,7 @@ impl Connection {
                                 wr.write_all(&[0x40, 2, (id >> 8) as u8, id as u8]).await?;
                                 self.sent.store(unix_now(), Ordering::Relaxed);
                             }
-                            handler.message(&topic, &payload);
+                            handler.message_with_retain(&topic, &payload, header & 1 != 0);
                         }
                     }
                 }
