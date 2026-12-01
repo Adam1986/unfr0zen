@@ -20,7 +20,8 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang build-essential pkg-config
+          sudo apt-get install -y clang-19 build-essential pkg-config
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
           rustup update stable
           rustup default stable
       - name: Native managed handoff tests
@@ -37,6 +38,7 @@ jobs:
         run: |
           cargo test --locked -p unfr0zen-core --lib nlclient::tests
           cargo build --locked -p unfr0zen-core --bin nlclient
+          clang --version
           mkdir -p kit/normal kit/managed
           git worktree add --detach /tmp/ot-official-base 5be13d5d6e43a9b519e60489a3350f7510b003e6
           sh /tmp/ot-official-base/platform/common/nlclient/build.sh "$PWD/kit/normal"
@@ -48,5 +50,41 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: supply-native-preparation-linux
+          path: kit/
+          retention-days: 14
+
+  windows:
+    needs: native
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v4
+        with:
+          name: supply-native-preparation-linux
+          path: kit
+      - name: Build Windows host patch tool
+        shell: pwsh
+        run: |
+          rustup update stable
+          rustup default stable
+          cargo build --locked -p unfr0zen-core --bin nlclient
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item target/debug/nlclient.exe kit/nlclient-patch-tool.exe
+          Remove-Item kit/nlclient-patch-tool
+          Copy-Item testing/opentherm-supply/prepare.ps1 kit/prepare.ps1
+          $errors = $null; $tokens = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/kit/prepare.ps1", [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { $errors | Write-Error; exit 1 }
+          Push-Location kit
+          @('nlclient-patch-tool.exe','normal/custom-screen.o','managed/managed-custom-screen.o') | ForEach-Object {
+            "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant())  $_"
+          } | Set-Content -Encoding ascii SHA256SUMS
+          Pop-Location
+      - uses: actions/upload-artifact@v4
+        with:
+          name: supply-native-preparation-windows
           path: kit/
           retention-days: 14

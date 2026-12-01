@@ -15,6 +15,19 @@ the same options, validates native ABI landmarks, and verifies both forward
 and reverse journal operations. If the original image cannot be reproduced,
 it refuses to build a candidate. No proprietary executable is distributed.
 
+Windows (from the extracted Windows CI artifact, PowerShell):
+
+```powershell
+.\prepare.ps1
+```
+
+This prompts for the Nest IP address and streams the existing native executable
+and undo journal over one read-only SSH session. Keep the thermostat awake
+during the transfer. The script checks the package and creates a private
+local directory for the originals and candidate; no service is stopped and
+nothing is written on the thermostat. It prints the two input hashes and
+candidate manifest. If the tool refuses the image, do not attempt deployment.
+
 Offline usage (Linux, from the kit directory):
 
 ```sh
@@ -26,8 +39,10 @@ Input copies must come from the same thermostat. Keep them private.
 The output directory must not already exist. The generated executable and
 matching journal are for local analysis only. Do not install them manually.
 
-Remaining release gates: port the managed Rust producer/readback to the
-v0.6.1 bridge without reverting schema or radio changes; test the patch tool
+The managed Rust producer and readback have been ported to the v0.6.1 bridge
+for MQTT, retaining schema-aware telemetry and the other integrations.
+Writes remain opt-in and require a fresh managed worker and matched native ACK.
+Remaining release gates: pass host regressions; test the patch tool
 against an actual 6.4-8 installation; implement durable two-executable
 transaction and rollback with journal preservation, explicit system-specific
 temperature limits and reboot; validate cold boot, worker readiness, normal
