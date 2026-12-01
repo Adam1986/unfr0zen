@@ -75,21 +75,22 @@ jobs:
         shell: pwsh
         run: |
           & ./testing/opentherm-supply/test-native-journal.ps1
-      - name: Build Windows host patch tool
+      - name: Verify local linker and journal on Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          & ./testing/opentherm-supply/test-local-native.ps1 -Normal kit/normal/custom-screen.o -Managed kit/managed/managed-custom-screen.o
+      - name: Verify local linker and journal on PowerShell 7
         shell: pwsh
         run: |
-          rustup update stable
-          rustup default stable
-          cargo build --locked -p unfr0zen-core --bin nlclient
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item target/debug/nlclient.exe kit/nlclient-patch-tool.exe
+          & ./testing/opentherm-supply/test-local-native.ps1 -Normal kit/normal/custom-screen.o -Managed kit/managed/managed-custom-screen.o
+      - name: Assemble script-only Windows verification kit
+        shell: pwsh
+        run: |
           Remove-Item kit/nlclient-patch-tool
-          Copy-Item testing/opentherm-supply/prepare.ps1 kit/prepare.ps1
-          $errors = $null; $tokens = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/kit/prepare.ps1", [ref]$tokens, [ref]$errors)
-          if ($errors.Count) { $errors | Write-Error; exit 1 }
+          Copy-Item testing/opentherm-supply/native-journal.ps1,testing/opentherm-supply/native-profile.json,testing/opentherm-supply/local-native.ps1,testing/opentherm-supply/apply-local.ps1,testing/opentherm-supply/test-local-native.ps1 kit/
+          Remove-Item kit/SHA256SUMS
           Push-Location kit
-          @('nlclient-patch-tool.exe','normal/custom-screen.o','managed/managed-custom-screen.o') | ForEach-Object {
+          @('normal/custom-screen.o','managed/managed-custom-screen.o') | ForEach-Object {
             "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant())  $_"
           } | Set-Content -Encoding ascii SHA256SUMS
           Pop-Location
